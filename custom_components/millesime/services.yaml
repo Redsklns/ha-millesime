@@ -253,8 +253,31 @@ drink_bottle:
   name: Marquer comme bue
   description: Retire une bouteille de la cave et l'ajoute au journal de dégustation.
   fields:
+    wine_id:
+      description: ID du vin
     bottle_id:
-      description: ID de la bouteille
+      description: ID de la bouteille (alias de wine_id)
+    slot_idx:
+      description: Index de l'emplacement (défaut 0)
+    rack_id:
+      description: ID du casier de l'emplacement (optionnel, prioritaire avec slot)
+    slot:
+      description: Numéro d'emplacement (optionnel, prioritaire avec rack_id)
+    rating:
+      description: Note personnelle /5
+    comment:
+      description: Commentaire de dégustation
+    drunk_date:
+      description: Date de dégustation (YYYY-MM-DD)
+    pending_review:
+      description: "true pour sortir la bouteille et enregistrer la note/commentaire plus tard"
+
+update_tasting:
+  name: Modifier une dégustation
+  description: Met à jour la note, le commentaire ou la date d'une entrée du journal de dégustation.
+  fields:
+    tasting_id:
+      description: ID de l'entrée du journal
       required: true
     rating:
       description: Note personnelle /5
@@ -262,6 +285,8 @@ drink_bottle:
       description: Commentaire de dégustation
     drunk_date:
       description: Date de dégustation (YYYY-MM-DD)
+    pending_review:
+      description: Statut « à noter plus tard » (false par défaut après modification)
 
 delete_tasting:
   name: Supprimer une dégustation
