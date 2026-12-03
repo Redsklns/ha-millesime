@@ -187,6 +187,7 @@ DEFAULT_DATA: dict = {
     "cellars": [{"id": "main", "name": "Millésime", "racks": []}],
     "wines": [],
     "tasting_log": [],
+    "exit_log": [],
 }
 
 
@@ -265,6 +266,9 @@ def _migrate_cellars(data: dict) -> bool:
         for c in data["cellars"]:
             log.extend(c.pop("tasting_log", []))
         data["tasting_log"] = sorted(log, key=lambda t: t.get("drunk_date", ""))[-1000:]
+        changed = True
+    if "exit_log" not in data:
+        data["exit_log"] = []
         changed = True
     return changed
 
@@ -2330,6 +2334,139 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             src["slots"].pop(slot_idx)
         await _persist(d)
 
+    async def svc_release_bottles(call: ServiceCall) -> None:
+        """Retire un ou plusieurs emplacements atomiquement (retrait simple, vente ou cadeau)."""
+        d = _get()
+        reason = str(call.data.get("reason") or "remove").strip().lower()
+        if reason not in ("remove", "sell", "gift"):
+            raise HomeAssistantError(f"Motif de sortie invalide : {reason}")
+
+        raw_items = call.data.get("items")
+        if raw_items is None and call.data.get("wine_id"):
+            raw_items = [{
+                "wine_id": call.data.get("wine_id"),
+                "rack_id": call.data.get("rack_id"),
+                "slot": call.data.get("slot"),
+                "slot_idx": call.data.get("slot_idx"),
+            }]
+        if not isinstance(raw_items, list) or not raw_items:
+            raise HomeAssistantError("Aucune bouteille spécifiée.")
+
+        wines_by_id = {w.get("id"): w for w in d.get("wines", []) if w.get("id")}
+        seen: set[tuple[str, int]] = set()
+        resolved: list[tuple[dict, int, dict]] = []
+
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            wid = item.get("wine_id") or item.get("bottle_id")
+            candidates = [wines_by_id[wid]] if wid and wid in wines_by_id else ([] if wid else d.get("wines", []))
+            rack_id = item.get("rack_id")
+            raw_slot = item.get("slot")
+            raw_sidx = item.get("slot_idx")
+
+            matched = None
+            if rack_id is not None and raw_slot is not None:
+                try:
+                    slot_num = int(raw_slot)
+                except (TypeError, ValueError):
+                    slot_num = None
+                if slot_num is not None:
+                    for w in candidates:
+                        for idx, sl in enumerate(w.get("slots", [])):
+                            try:
+                                sl_num = int(sl.get("slot", -1))
+                            except (TypeError, ValueError):
+                                sl_num = -1
+                            if sl.get("rack_id") == rack_id and sl_num == slot_num:
+                                matched = (w, idx, sl)
+                                break
+                        if matched is not None:
+                            break
+            elif wid and wid in wines_by_id and raw_sidx is not None:
+                w = wines_by_id[wid]
+                try:
+                    idx = int(raw_sidx)
+                except (TypeError, ValueError):
+                    idx = -1
+                if 0 <= idx < len(w.get("slots", [])):
+                    matched = (w, idx, w["slots"][idx])
+
+            if matched is not None:
+                w, idx, sl = matched
+                key = (w["id"], idx)
+                if key not in seen:
+                    seen.add(key)
+                    resolved.append((w, idx, sl))
+
+        if not resolved:
+            raise HomeAssistantError("Aucune bouteille valide à retirer.")
+
+        recipient = str(call.data.get("recipient") or "").strip()[:120]
+        comment = str(call.data.get("comment") or "").strip()[:500]
+        exit_date = str(call.data.get("date") or "").strip() or datetime.now().strftime("%Y-%m-%d")
+        sale_price = None
+        if reason == "sell":
+            raw_price = call.data.get("sale_price")
+            if raw_price not in (None, ""):
+                try:
+                    sale_price = round(float(str(raw_price).replace(",", ".")), 2)
+                except (TypeError, ValueError) as exc:
+                    raise HomeAssistantError(f"Prix de vente invalide : {raw_price}") from exc
+                if sale_price < 0:
+                    raise HomeAssistantError("Le prix de vente ne peut pas être négatif.")
+
+        if reason in ("sell", "gift"):
+            grouped: dict[tuple[str, str], dict] = {}
+            for w, _idx, sl in resolved:
+                sz = sl.get("size") or w.get("size", "")
+                gkey = (w["id"], sz)
+                if gkey not in grouped:
+                    grouped[gkey] = {
+                        "wine_id":     w.get("id", ""),
+                        "name":        w.get("name", ""),
+                        "vintage":     w.get("vintage", ""),
+                        "type":        w.get("type", "red"),
+                        "producer":    w.get("producer", ""),
+                        "appellation": w.get("appellation", ""),
+                        "region":      w.get("region", ""),
+                        "country":     w.get("country", ""),
+                        "size":        sz,
+                        "price":       float(w.get("price", 0) or 0),
+                        "quantity":    0,
+                    }
+                grouped[gkey]["quantity"] += 1
+            grouped_items = list(grouped.values())
+            total_bottles = sum(it["quantity"] for it in grouped_items)
+            estimated_value = round(sum(it["price"] * it["quantity"] for it in grouped_items), 2)
+            elog = d.setdefault("exit_log", [])
+            elog.append({
+                "id":              _uid(),
+                "reason":          reason,
+                "date":            exit_date,
+                "recipient":       recipient,
+                "sale_price":      sale_price,
+                "estimated_value": estimated_value,
+                "comment":         comment,
+                "total_bottles":   total_bottles,
+                "items":           grouped_items,
+            })
+            d["exit_log"] = elog[-1000:]
+
+        by_wine: dict[str, tuple[dict, list[int]]] = {}
+        for w, idx, _sl in resolved:
+            by_wine.setdefault(w["id"], (w, []))[1].append(idx)
+        empty_ids: set[str] = set()
+        for wid, (w, idxs) in by_wine.items():
+            for idx in sorted(set(idxs), reverse=True):
+                if 0 <= idx < len(w.get("slots", [])):
+                    w["slots"].pop(idx)
+            if not w.get("slots"):
+                empty_ids.add(wid)
+        if empty_ids:
+            d["wines"] = [w for w in d.get("wines", []) if w.get("id") not in empty_ids]
+        await _persist(d)
+
     async def _import_vinotag_run(cellar_id: str | None = None) -> None:
         """Importe <config>/millesime_import_vinotag.csv puis efface le fichier."""
         path = hass.config.path("millesime_import_vinotag.csv")
@@ -2528,6 +2665,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         d["tasting_log"] = [t for t in log if t.get("id") != tid]
         await _persist(d)
 
+    async def svc_delete_exit(call: ServiceCall) -> None:
+        """Supprime une entrée du journal des ventes et cadeaux."""
+        d = _get()
+        eid = call.data["exit_id"]
+        elog = d.get("exit_log", [])
+        d["exit_log"] = [e for e in elog if e.get("id") != eid]
+        await _persist(d)
+
     hass.services.async_register(DOMAIN, "add_rack",         svc_add_rack)
     hass.services.async_register(DOMAIN, "update_rack",      svc_update_rack)
     hass.services.async_register(DOMAIN, "remove_rack",      svc_remove_rack)
@@ -2545,6 +2690,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, "value_snapshot",    svc_value_snapshot)
     hass.services.async_register(DOMAIN, "drink_bottle",      svc_drink_bottle)
     hass.services.async_register(DOMAIN, "delete_tasting",    svc_delete_tasting)
+    hass.services.async_register(DOMAIN, "release_bottles",   svc_release_bottles)
+    hass.services.async_register(DOMAIN, "delete_exit",       svc_delete_exit)
     hass.services.async_register(DOMAIN, "import_vinotag",    svc_import_vinotag)
     hass.services.async_register(DOMAIN, "refresh_wines",     svc_refresh_wines)
 
