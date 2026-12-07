@@ -1,4 +1,9 @@
-"""Config flow Millésime v6.3.4."""
+"""Config flow Millésime.
+
+Les libellés et messages d'erreur affichés dans l'interface proviennent du
+dossier ``translations/`` (``en.json``, ``fr.json``) — seul emplacement lu par
+Home Assistant pour une intégration personnalisée.
+"""
 from __future__ import annotations
 from typing import Any
 
@@ -13,7 +18,7 @@ GEMINI_HELP = (
     "Obtenez votre clé gratuite ici (compte Google requis) : "
     "https://aistudio.google.com/app/apikey\n"
     "→ Cliquez 'Create API Key' → Copiez la clé → Collez-la ci-dessous.\n"
-    "Limite gratuite : 1 500 requêtes/jour (gemini-1.5-flash).\n"
+    "Le modèle est découvert automatiquement parmi ceux ouverts à votre clé.\n"
     "Sans clé, la recherche utilise Open Food Facts (150 000+ vins, sans notes de dégustation)."
 )
 

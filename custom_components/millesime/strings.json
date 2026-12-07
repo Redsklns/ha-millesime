@@ -2,39 +2,40 @@
   "config": {
     "step": {
       "user": {
-        "title": "Millésime — Cave à Vin",
-        "description": "Configurez votre cave à vin.",
+        "title": "Millésime — Wine Cellar",
+        "description": "Set up your wine cellar.",
         "data": {
-          "cellar_name": "Nom de la cave",
-          "gemini_api_key": "Clé API Gemini (optionnelle)"
+          "cellar_name": "Cellar name",
+          "gemini_api_key": "Gemini API key (optional)"
         },
         "data_description": {
-          "gemini_api_key": "Clé gratuite sur aistudio.google.com — 1 000 req/jour. Sans clé : Open Food Facts (150 000+ vins)."
+          "cellar_name": "The name shown on the card and on the sensors, for example \"Home cellar\".",
+          "gemini_api_key": "Free key from aistudio.google.com (a Google account is required): click Create API Key, then paste it here. Leave empty to use Open Food Facts instead (150,000+ wines, without tasting notes)."
         }
       }
     },
     "error": {
-      "invalid_key": "Format de clé invalide — la clé doit commencer par AI"
+      "invalid_key": "This does not look like a Gemini API key: a key contains no spaces and is at least 20 characters long. Leave the field empty to use Open Food Facts."
     },
     "abort": {
-      "already_configured": "Millésime est déjà configuré."
+      "already_configured": "Millésime is already configured."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Modifier la clé Gemini",
-        "description": "Mettez à jour votre clé Gemini API.",
+        "title": "Change the Gemini key",
+        "description": "Update your Gemini API key.",
         "data": {
-          "gemini_api_key": "Clé API Gemini"
+          "gemini_api_key": "Gemini API key"
         },
         "data_description": {
-          "gemini_api_key": "Clé gratuite sur aistudio.google.com. Laissez vide pour revenir à Open Food Facts."
+          "gemini_api_key": "New key from aistudio.google.com. Leave empty to go back to Open Food Facts."
         }
       }
     },
     "error": {
-      "invalid_key": "Format de clé invalide — la clé doit commencer par AI"
+      "invalid_key": "This does not look like a Gemini API key: a key contains no spaces and is at least 20 characters long. Leave the field empty to use Open Food Facts."
     }
   }
 }
