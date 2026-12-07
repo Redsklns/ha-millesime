@@ -129,6 +129,14 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.3.0] — 2026-12
+Sortie groupée de bouteilles, journal des ventes et cadeaux, transfert de casier entre caves, et verrouillage de l'édition.
+
+- ✨ **Sortir plusieurs bouteilles d'un coup** (contribution [@gsabbe](https://github.com/gsabbe)) — sur un vin présent en plusieurs exemplaires, retirer N bouteilles imposait N allers-retours : cases à cocher sur la fiche, et sélection multiple directement sur la cave pour composer un carton de vins différents. L'opération est atomique : tout passe, ou rien
+- ✨ **Journal « Ventes & Cadeaux »** (contribution [@gsabbe](https://github.com/gsabbe)) — il n'existait rien entre « 🍷 J'ai bu » et « 🗑 Retirer » pour tracer une bouteille vendue ou offerte. Le journal gagne un second onglet, avec destinataire, montant de la vente, valeur estimée et commentaire
+- ✨ **Transférer un casier d'une cave à l'autre** (contribution [@gsabbe](https://github.com/gsabbe)) — le formulaire du casier indique désormais dans quelle cave il se trouve et permet d'en changer, bouteilles comprises. Jusqu'ici supprimer une cave non vide demandait de vider ses casiers à la main, sans moyen de les déplacer
+- ✨ **Verrouillage de l'édition des casiers** (demandé par Usernet) — une fois la cave décrite, les boutons Modifier / Déplacer / Supprimer n'ont plus d'utilité quotidienne et exposent à une fausse manœuvre sur une tablette. Un réglage dans ⚙️ Options les masque. Le réglage est propre à chaque appareil : verrouiller la tablette du salon n'empêche pas de réorganiser la cave depuis son ordinateur
+
 ### [7.2.0] — 2026-12
 Performances du scan photo, fiabilité 3D et deux correctifs d'affichage signalés sur le forum.
 
