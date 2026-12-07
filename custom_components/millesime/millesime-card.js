@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.1.13";
+const MILLESIME_CARD_VERSION = "7.2.0";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -8463,6 +8463,15 @@ const CARD_CSS = `<style>
   --bg-3: color-mix(in srgb, var(--card-background-color, #222) 70%, var(--primary-text-color, white) 30%);
   --bg-4: color-mix(in srgb, var(--card-background-color, #2A2A2A) 55%, var(--primary-text-color, white) 45%);
   --cream: var(--primary-text-color, #EDE0CC);
+  /* v7.2.0 — Texte posé sur les pastilles de verre SOMBRE de la vue 3D
+     (.t3-badge, .t3-rail). Ces pastilles sont volontairement sombres quel que
+     soit le thème, car elles flottent au-dessus du canvas 3D dont le fond est
+     fixe. Leur texte ne doit donc PAS suivre --primary-text-color : en thème
+     clair celui-ci vaut un quasi-noir, et les boutons Modifier/Déplacer/
+     Supprimer devenaient invisibles sur fond noir (signalé par gerardsamara,
+     confirmé par mrgrlscz). Couleur fixe, claire, indépendante du thème. */
+  --on-glass: #EDE0CC;
+  --on-glass-dim: #C08A50;
   --muted: var(--secondary-text-color, #5A5A5A);
   --border: var(--divider-color, #222);
   --wood-dk: color-mix(in srgb, #1C1208 65%, var(--card-background-color, #000) 35%);
@@ -8661,8 +8670,16 @@ const CARD_CSS = `<style>
    CARTE (cqi) ; sous ce plafond, la largeur suit la colonne (1fr) → jamais de
    débordement, quel que soit le nombre de colonnes ou la largeur d'écran. */
 .dot-svg-b { width:100%; max-width:clamp(17px, 5.6cqi, 34px); height:auto; }
-.dot-svg-c { width:100%; max-width:clamp(20px, 6.4cqi, 42px); height:auto; }
-.dot--c-alt .dot-svg-c { max-width:clamp(14px, 4.4cqi, 29px); }  /* tête-bêche pastille : plus petit */
+/* v7.2.0 — Taille de la pastille = ce que l'on voit RÉELLEMENT de la bouteille
+   (signalé par Usernet). Jusqu'ici la correspondance était inversée : le goulot
+   donnait le gros cercle et la piqûre le petit, l'exact contraire de la vue 3D
+   et de la réalité (corps ~7,5 cm de diamètre, goulot ~2,8 cm).
+   La variable alt vaut vrai quand la PIQÛRE est tournée vers l'avant → gros
+   cercle ; faux quand c'est le GOULOT → petit cercle.
+   La cible tactile reste la cellule entière (.dot garde width 100%), la
+   réduction du cercle ne gêne donc pas l'appui sur mobile. */
+.dot-svg-c { width:100%; max-width:clamp(13px, 4.2cqi, 27px); height:auto; }   /* goulot devant */
+.dot--c-alt .dot-svg-c { max-width:clamp(20px, 6.4cqi, 42px); }                /* piqûre devant */
 .dot--empty { opacity:0.3; }
 .dot--empty:hover { opacity:0.55; transform:scale(1.08); }
 .dot--filled { filter:drop-shadow(0 2px 4px var(--dot-glow,rgba(192,57,43,0.35))); }
@@ -8708,19 +8725,20 @@ const CARD_CSS = `<style>
 .t3-badge {
   position:absolute; transform:translateX(-50%); display:flex; align-items:center; gap:6px;
   background:rgba(14,12,10,0.82); border:1px solid #2E2620;
-  border-radius:8px; padding:3px 10px; font-size:clamp(0.77em,1.4cqi,0.98em); color:var(--cream);
+  border-radius:8px; padding:3px 10px; font-size:clamp(0.77em,1.4cqi,0.98em); color:var(--on-glass);
   letter-spacing:0.5px; pointer-events:none; backdrop-filter:blur(3px);
   white-space:nowrap;
 }
 .t3-badge b { color:var(--accent); font-family:var(--font-serif); font-size:1.2em; }
-.t3-badge span { color:var(--wood-lt); font-size:0.9em; }
+.t3-badge span { color:var(--on-glass-dim); font-size:0.9em; }
 .t3-rail {
   position:absolute; right:6px; display:flex; flex-direction:column; gap:10px;
   background:rgba(14,12,10,0.82); border:1px solid #2E2620;
   border-radius:9px; padding:7px 5px; backdrop-filter:blur(3px);
 }
-.t3-rail .icon-btn { opacity:0.6; font-size:1em; }
+.t3-rail .icon-btn { opacity:0.85; font-size:1em; color:var(--on-glass); }
 .t3-rail .icon-btn:hover { opacity:1; }
+.t3-rail .icon-btn:focus-visible { opacity:1; outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
 
 .rack-label {
   background:linear-gradient(90deg,var(--wood-dk),var(--wood-md),var(--wood-lt),var(--wood-md),var(--wood-dk));
