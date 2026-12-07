@@ -129,6 +129,14 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.1.13] — 2026-10
+Revue de code Home Assistant (frenck) — réactivité et interface de configuration.
+
+- ⚡ **Home Assistant ne se fige plus pendant un accord mets/vin** : la recherche d'accord lisait le fichier de données directement sur la boucle d'événements. Sur un stockage lent — carte SD d'un Raspberry Pi, montage réseau — c'est tout Home Assistant qui restait suspendu le temps de la lecture, à chaque demande. La lecture est désormais déportée, comme partout ailleurs dans l'intégration
+- ⚡ **Trois autres accès disque déportés** : vérification de la présence de la carte au démarrage, et détection du fichier d'import Vinotag (au lancement et à l'appel du service). Un audit automatisé des 61 fonctions asynchrones garantit qu'aucun accès bloquant ne subsiste
+- 🏷️ **L'écran de configuration affiche enfin de vrais libellés** : les traductions se trouvaient à la racine de l'intégration, alors que Home Assistant ne les lit que dans un dossier `translations/`. L'installation et les options affichaient donc les noms techniques bruts (`cellar_name`, `gemini_api_key`) au lieu de « Nom de la cave » et « Clé API Gemini ». Anglais et français sont désormais fournis
+- 🏷️ **Message d'erreur de clé Gemini corrigé** : il annonçait qu'une clé devait commencer par « AI » — une règle retirée du code depuis longtemps, car les clés Google ne la respectent pas toutes. Il décrit maintenant la vérification réellement effectuée
+
 ### [7.1.12] — 2026-08
 Publication corrective.
 
