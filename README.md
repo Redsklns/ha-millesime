@@ -129,6 +129,17 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.2.0] — 2026-12
+Performances du scan photo, fiabilité 3D et deux correctifs d'affichage signalés sur le forum.
+
+- ⚡ **Scan d'une étiquette : environ 45 s → 3 s** (contribution [@gsabbe](https://github.com/gsabbe)) — la capture ne gelait plus l'écran pendant l'encodage, l'image est redimensionnée à 1024 px avant envoi, et l'ordre des modèles Gemini a été revu avec une mise en quarantaine de 10 min d'un modèle en panne, pour ne pas reperdre le délai à chaque essai
+- 🐛 **Ajout par photo depuis la galerie impossible** (contribution [@gsabbe](https://github.com/gsabbe)) — une photo de smartphone récent (12–50 MP) dépassait la limite de 4 Mo du WebSocket de Home Assistant, qui coupait la connexion. L'image est désormais compressée avant l'envoi
+- 🐛 **Erreur au démarrage sous Python 3.14** (contribution [@gsabbe](https://github.com/gsabbe)) — `a coroutine was expected, got Future` lors de l'enregistrement du compteur de tokens
+- 🐛 **Fichier de données corrompu après une coupure** (contribution [@gsabbe](https://github.com/gsabbe)) — l'enregistrement se fait maintenant par fichier temporaire puis remplacement atomique, sous verrou
+- 🐛 **Écran 3D vide sur ordinateur** au-delà d'environ 25 clayettes (contribution [@gsabbe](https://github.com/gsabbe)) — le plafonnement introduit en 7.1.11 ne tenait compte que de la taille maximale de texture, pas du tampon de rendu ni du MSAA sur écran HiDPI. S'y ajoute un **repli automatique en vue 2D** quand l'accélération GPU est absente, au lieu d'un cadre vide
+- 🐛 **Boutons de casier invisibles en thème clair** (signalé par gerardsamara, confirmé par mrgrlscz) — en vue 3D, Modifier / Déplacer / Supprimer se confondaient avec leur fond. Les pastilles de la vue 3D sont volontairement sombres quel que soit le thème ; leur texte suivait pourtant la couleur de texte du thème, qui vaut un quasi-noir en thème clair. Contraste mesuré : 1,2:1 — illisible. Couleur désormais fixe, et boutons plus francs
+- 🐛 **Vue pastille incohérente avec la 3D** (signalé par Usernet) — la correspondance était inversée : le goulot donnait le gros cercle et la piqûre le petit. C'est maintenant l'inverse, conforme à la 3D et à la réalité (corps ~7,5 cm, goulot ~2,8 cm)
+
 ### [7.1.13] — 2026-10
 Revue de code Home Assistant (frenck) — réactivité et interface de configuration.
 
