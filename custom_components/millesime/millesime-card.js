@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.2.0";
+const MILLESIME_CARD_VERSION = "7.3.0";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -1174,7 +1174,19 @@ class MillesimeCard extends HTMLElement {
     this._bulkMode   = false; // mode sélection multiple sur la vue cave
     this._bulkSel    = new Map(); // clé `${rackId}:${slot}` → { wine_id, rack_id, slot }
     this._journalTab = "tasting"; // onglet actif du journal ("tasting" | "exits")
+    // v7.3.0 — Verrouillage de l'édition des casiers (demandé par Usernet).
+    // Une fois la cave décrite, les boutons Modifier / Déplacer / Supprimer
+    // n'ont plus d'utilité quotidienne et exposent à une fausse manœuvre sur
+    // un tableau de bord tactile. Réglage par APPAREIL (comme le mode
+    // d'affichage ou l'espacement) : verrouiller la tablette du salon ne doit
+    // pas empêcher de réorganiser la cave depuis son ordinateur.
+    let rackLock = "0";
+    try { rackLock = localStorage.getItem("millesime-rack-lock") ?? "0"; } catch (e) {}
+    this._rackLock = rackLock === "1";
   }
+
+  /** Les boutons d'édition des casiers sont-ils masqués sur cet appareil ? */
+  _racksLocked() { return !!this._rackLock; }
 
   setConfig(config) {
     this._config = config || {};
@@ -5680,6 +5692,16 @@ class MillesimeCard extends HTMLElement {
               <button type="button" class="seg3-btn ${!this._autoAI ? "active" : ""}" data-mode="off">✕<span class="seg3-lbl">Désactivée</span></button>
             </div>
           </div>
+          <div class="mm-opt-item mm-opt-static">
+            <div class="mm-opt-row">
+              <span class="mm-opt-emoji">\u{1F512}</span>
+              <span class="mm-opt-txt"><b>Édition des casiers</b><small>Masque Modifier / Déplacer / Supprimer sur la cave (mémorisé sur cet appareil)</small></span>
+            </div>
+            <div class="seg3" id="seg-racklock" role="group" aria-label="Édition des casiers">
+              <button type="button" class="seg3-btn ${!this._rackLock ? "active" : ""}" data-mode="off">\u{1F513}<span class="seg3-lbl">Déverrouillée</span></button>
+              <button type="button" class="seg3-btn ${this._rackLock ? "active" : ""}" data-mode="on">\u{1F512}<span class="seg3-lbl">Verrouillée</span></button>
+            </div>
+          </div>
           <div class="mm-opt-tokens" id="opt-tokens">Consommation IA du jour : chargement…</div>
         </div>
       </div>`;
@@ -5763,6 +5785,16 @@ class MillesimeCard extends HTMLElement {
         this._aromaMode = btn.dataset.mode;
         try { localStorage.setItem("millesime-aroma-mode", this._aromaMode); } catch (err) {}
         box.querySelectorAll("#seg-aromamode .seg3-btn").forEach(b => b.classList.toggle("active", b === btn));
+      })
+    );
+    box.querySelectorAll("#seg-racklock .seg3-btn").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this._rackLock = btn.dataset.mode === "on";
+        try { localStorage.setItem("millesime-rack-lock", this._rackLock ? "1" : "0"); } catch (err) {}
+        box.querySelectorAll("#seg-racklock .seg3-btn").forEach(b => b.classList.toggle("active", b === btn));
+        // La cave est derrière la fenêtre d'options : on la redessine tout de
+        // suite pour que l'effet soit visible sans refermer puis rouvrir.
+        this._render();
       })
     );
     box.querySelectorAll("#seg-autoai .seg3-btn").forEach((btn) =>
@@ -7250,9 +7282,10 @@ class MillesimeCard extends HTMLElement {
           <div class="rack-counters">${counters}</div>
           <div class="rack-dots" style="${dotsStyle}">${dots}</div>
           <div class="rack-actions">
+            ${this._racksLocked() ? "" : `
             <button class="icon-btn" data-edit-rack="${esc(rack.id)}" title="Modifier">⚙</button>
             <button class="icon-btn" data-move-rack="${esc(rack.id)}" title="Déplacer le contenu">📦</button>
-            <button class="icon-btn" data-del-rack="${esc(rack.id)}"  title="Supprimer">✕</button>
+            <button class="icon-btn" data-del-rack="${esc(rack.id)}"  title="Supprimer">✕</button>`}
           </div>
         </div>
         <div class="rack-label" style="${labelStyle}">
@@ -8348,9 +8381,10 @@ class MillesimeCard extends HTMLElement {
         rail.style.top = Math.max(4, pr.y - 50) + "px";
         rail.style.right = (railMarginPx + 6) + "px";
         rail.innerHTML = `
+          ${this._racksLocked() ? "" : `
           <button class="icon-btn" data-edit-rack="${esc(rack.id)}" title="Modifier">⚙</button>
           <button class="icon-btn" data-move-rack="${esc(rack.id)}" title="Déplacer le contenu">📦</button>
-          <button class="icon-btn" data-del-rack="${esc(rack.id)}" title="Supprimer">✕</button>`;
+          <button class="icon-btn" data-del-rack="${esc(rack.id)}" title="Supprimer">✕</button>`}`;
         stage.appendChild(rail);
       });
       this._bind3DOverlays(stage, data, wines);
@@ -8752,7 +8786,11 @@ class MillesimeCard extends HTMLElement {
 
     this._three = { renderer, scene, cam, ro, canvas3d, onCtxLost, onCtxRestored, onOrient, onPick, onDown, onMove, onUp, onCancel, syncBulk, bulkDisposables: [bulkRingGeo, bulkRingMat] };
     if (this._bulkMode && this._bulkSel?.size) syncBulk();
-    if (glCtx.isContextLost?.()) { fallbackTo2D("Contexte WebGL perdu au rendu 3D"); return; }
+
+    if (glCtx.isContextLost?.()) {
+      fallbackTo2D("Contexte WebGL perdu au rendu 3D — passage en vue 2D.");
+      return;
+    }
   }
 
   _bind3DOverlays(stage, data, wines) {
