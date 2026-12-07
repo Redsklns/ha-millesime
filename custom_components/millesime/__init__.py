@@ -36,7 +36,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "7.1.12"
+VERSION   = "7.1.13"
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
 # Deux modèles séparés = deux pools de quota indépendants (free tier)
@@ -1452,7 +1452,7 @@ async def _async_register_card(hass: HomeAssistant) -> None:
     repli sur les chemins statiques ; ressource Lovelace en mode storage ou YAML.
     """
     card_path = os.path.join(os.path.dirname(__file__), "millesime-card.js")
-    if not os.path.exists(card_path):
+    if not await hass.async_add_executor_job(os.path.exists, card_path):
         _LOGGER.error("Millésime : millesime-card.js INTROUVABLE (%s)", card_path)
         return
 
@@ -1744,7 +1744,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not gkey:
             connection.send_result(msg["id"], {"results": [], "error": ERR_INVALID_KEY})
             return
-        d = _load(hass)
+        d = await hass.async_add_executor_job(_load, hass)
         wines = d.get("wines", [])
         results, err = await _gemini_pair_food(hass, msg["dish"], wines, gkey)
         connection.send_result(msg["id"], {"results": results, "error": err})
@@ -2333,7 +2333,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _import_vinotag_run(cellar_id: str | None = None) -> None:
         """Importe <config>/millesime_import_vinotag.csv puis efface le fichier."""
         path = hass.config.path("millesime_import_vinotag.csv")
-        if not os.path.exists(path):
+        if not await hass.async_add_executor_job(os.path.exists, path):
             raise HomeAssistantError(
                 "Fichier millesime_import_vinotag.csv introuvable dans le dossier de configuration de Home Assistant."
             )
@@ -2549,7 +2549,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, "refresh_wines",     svc_refresh_wines)
 
     # Import Vinotag AUTOMATIQUE au lancement si le fichier est présent
-    if os.path.exists(hass.config.path("millesime_import_vinotag.csv")):
+    if await hass.async_add_executor_job(
+        os.path.exists, hass.config.path("millesime_import_vinotag.csv")
+    ):
         try:
             await _import_vinotag_run()
         except HomeAssistantError as exc:
