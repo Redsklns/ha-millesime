@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.1.12";
+const MILLESIME_CARD_VERSION = "7.2.0";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -1822,6 +1822,10 @@ class MillesimeCard extends HTMLElement {
   _rackFormHTML(rack) {
     const next  = (this._data?.cellar?.racks?.length || 0) + 1;
     const isEdit = !!rack;
+    const cellars = this._data?.cellars || [];
+    const ownerCid = rack
+      ? (cellars.find(c => (c.racks || []).some(r => r.id === rack.id))?.id || this._cellarId)
+      : this._cellarId;
     return `
       <div class="mm-header">
         <span class="mm-title">${isEdit ? "Modifier le casier" : "Nouveau casier"}</span>
@@ -1833,6 +1837,13 @@ class MillesimeCard extends HTMLElement {
           <input class="mm-input" id="fl-name" type="text"
             value="${esc(rack?.name || "Casier " + next)}" placeholder="Bordeaux, Bourgogne...">
         </div>
+        ${cellars.length > 1 ? `
+        <div class="mm-field">
+          <label class="mm-label">Cave</label>
+          <select class="mm-input" id="fl-cellar">
+            ${cellars.map(c => `<option value="${esc(c.id)}" ${c.id === ownerCid ? "selected" : ""}>${esc(c.name || "Cave")}</option>`).join("")}
+          </select>
+        </div>` : ""}
         <div class="mm-row">
           <div class="mm-field">
             <label class="mm-label">Colonnes</label>
@@ -1934,10 +1945,11 @@ class MillesimeCard extends HTMLElement {
       const orientation = box.querySelector("#fl-orientation").value;
       const levels = layout === "stacked"
         ? (parseInt(box.querySelector("#fl-levels")?.value) || 2) : 1;
+      const targetCellar = box.querySelector("#fl-cellar")?.value || this._cellarId || undefined;
       if (rack) {
-        await this._callService("update_rack", { rack_id: rack.id, name, columns: cols, shelves, layout, levels, orientation, style });
+        await this._callService("update_rack", { rack_id: rack.id, cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, orientation, style });
       } else {
-        await this._callService("add_rack", { cellar_id: this._cellarId || undefined, name, columns: cols, shelves, layout, levels, orientation, slots: cols * shelves * levels, style });
+        await this._callService("add_rack", { cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, orientation, slots: cols * shelves * levels, style });
       }
     });
 
@@ -2543,12 +2555,17 @@ class MillesimeCard extends HTMLElement {
     const onPhotoFile = async (inp) => {
       const file = inp instanceof File ? inp : inp.files?.[0];
       if (!file) return;
+      if (photoThumb) {
+        photoThumb.classList.remove("empty");
+        photoThumb.innerHTML = `<span class="mm-photo-ph"><span class="mm-spinner"></span></span>`;
+      }
       try {
-        const compressed = await this._compressImage(file);
+        const compressed = await this._compressImage(file._scanDataUrl || file, 600, 0.7);
         setPhoto(compressed);
         if (photoUrl) photoUrl.value = "";   // on privilégie la photo prise
         this._showToast("success", "Photo ajoutée");
       } catch (e) {
+        setPhoto(photoHidden?.value || "");
         this._showToast("error", "Impossible de lire cette image");
       }
       if (!(inp instanceof File)) inp.value = "";   // permet de reprendre la même photo ensuite
@@ -2733,10 +2750,9 @@ class MillesimeCard extends HTMLElement {
       const file = inp instanceof File ? inp : inp.files?.[0];
       if (!file) return;
 
-      // Aperçu immédiat
-      const url = URL.createObjectURL(file);
+      // Aperçu immédiat (avant tout redimensionnement / encodage)
       imgWrap.innerHTML = `<div class="mm-photo-loading">
-        <img src="${url}" style="width:80px;border-radius:8px;opacity:0.6;display:block;margin:0 auto 6px">
+        ${file._scanDataUrl ? `<img src="${file._scanDataUrl}" style="width:80px;border-radius:8px;opacity:0.6;display:block;margin:0 auto 6px">` : ""}
         <div style="text-align:center;font-size:0.85em;color:var(--mm-muted,#888)">
           <span class="mm-spinner"></span> Analyse de l'étiquette...
         </div>
@@ -2744,35 +2760,53 @@ class MillesimeCard extends HTMLElement {
       results.innerHTML = "";
       results.style.display = "none";
       banner.innerHTML = "";
+      // Laisse le navigateur peindre l'indicateur de chargement immédiatement
+      await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
 
-      // Encoder en base64 (robuste : certains navigateurs mobiles renvoient un résultat vide)
-      let b64;
+      // Redimensionner à 1024 px max (JPEG ~80-150 Ko) pour rester largement sous la
+      // limite WebSocket de 4 Mo de Home Assistant (les photos galerie font 5-15 Mo)
+      let scanDataUrl;
+      let mimeType = "image/jpeg";
       try {
-        b64 = await new Promise((res, rej) => {
-          const r = new FileReader();
-          r.onload = () => {
-            const result = r.result || "";
-            const comma = String(result).indexOf(",");
-            res(comma >= 0 ? String(result).slice(comma + 1) : "");
-          };
-          r.onerror = () => rej(new Error("Lecture fichier impossible"));
-          r.readAsDataURL(file);
-        });
+        scanDataUrl = file._scanDataUrl || await this._compressImage(file, 1024, 0.82);
       } catch (e) {
-        imgWrap.innerHTML = `<div class="mm-photo-error">Impossible de lire l'image. Réessayez.</div>`;
-        URL.revokeObjectURL(url);
-        return;
+        // Repli si format exotique (ex: HEIC non décodable par WebView) mais < 2.5 Mo
+        if (file.size && file.size < 2600000) {
+          try {
+            scanDataUrl = await new Promise((res, rej) => {
+              const r = new FileReader();
+              r.onload = () => res(String(r.result || ""));
+              r.onerror = () => rej(new Error("Lecture impossible"));
+              r.readAsDataURL(file);
+            });
+            mimeType = file.type || "image/jpeg";
+          } catch (e2) { scanDataUrl = ""; }
+        }
+        if (!scanDataUrl) {
+          imgWrap.innerHTML = `<div class="mm-photo-error">Impossible de lire cette image (format non supporté ou fichier trop lourd).</div>`;
+          if (!(inp instanceof File)) inp.value = "";
+          return;
+        }
       }
+      if (!file._scanDataUrl && mimeType === "image/jpeg") {
+        imgWrap.innerHTML = `<div class="mm-photo-loading">
+          <img src="${scanDataUrl}" style="width:80px;border-radius:8px;opacity:0.6;display:block;margin:0 auto 6px">
+          <div style="text-align:center;font-size:0.85em;color:var(--mm-muted,#888)">
+            <span class="mm-spinner"></span> Analyse de l'étiquette...
+          </div>
+        </div>`;
+      }
+      const comma = String(scanDataUrl || "").indexOf(",");
+      const b64 = comma >= 0 ? String(scanDataUrl).slice(comma + 1) : "";
       if (!b64) {
         imgWrap.innerHTML = `<div class="mm-photo-error">Image vide ou format non supporté.</div>`;
-        URL.revokeObjectURL(url);
+        if (!(inp instanceof File)) inp.value = "";
         return;
       }
 
-      const mimeType = file.type || "image/jpeg";
-      // La photo scannée devient aussi la photo affichée de la bouteille (compressée)
+      // La photo scannée devient aussi la photo affichée de la bouteille (miniature 600 px)
       try {
-        const compressed = await this._compressImage(file);
+        const compressed = await this._compressImage(scanDataUrl, 600, 0.7);
         const ph = box.querySelector("#bt-image_url");
         const th = box.querySelector("#bt-photo-thumb");
         const rm = box.querySelector("#bt-photo-rm");
@@ -2781,7 +2815,6 @@ class MillesimeCard extends HTMLElement {
         if (rm) rm.classList.remove("hidden");
       } catch (e) { /* la compression échoue → on garde au moins l'analyse */ }
       const response = await this._analyzePhoto(b64, mimeType);
-      URL.revokeObjectURL(url);
 
       const { results: wines = [], error } = response;
 
@@ -5885,14 +5918,43 @@ class MillesimeCard extends HTMLElement {
         overlay.remove();
         resolve(result);
       };
+      let capturing = false;
       btnShot.addEventListener("click", () => {
+        if (capturing) return;
+        capturing = true;
+        btnShot.disabled = true;
+        btnShot.textContent = "⏳ Capture…";
+        try { video.pause(); } catch (err) {}
+
+        // Redimensionne directement à 1024 px max pendant la capture (suffisant
+        // pour Gemini Vision et évite d'encoder 1920x1080 sur un flux caméra actif)
+        const maxDim = 1024;
+        let w = video.videoWidth || 1280;
+        let h = video.videoHeight || 720;
+        if (w > h && w > maxDim) { h = Math.round(h * maxDim / w); w = maxDim; }
+        else if (h > maxDim)     { w = Math.round(w * maxDim / h); h = maxDim; }
+
         const canvas = document.createElement("canvas");
-        canvas.width = video.videoWidth || 1280;
-        canvas.height = video.videoHeight || 720;
-        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob((blob) => {
-          done(blob ? new File([blob], "capture.jpg", { type: "image/jpeg" }) : null);
-        }, "image/jpeg", 0.92);
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+
+        // Coupe immédiatement le flux caméra et ferme l'overlay avant l'encodage JPEG
+        try { stream.getTracks().forEach((t) => t.stop()); } catch (err) {}
+        overlay.remove();
+
+        try {
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+          const b64 = dataUrl.split(",")[1] || "";
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const file = new File([bytes], "capture.jpg", { type: "image/jpeg" });
+          file._scanDataUrl = dataUrl;
+          resolve(file);
+        } catch (err) {
+          resolve(null);
+        }
       });
       btnCancel.addEventListener("click", () => done("cancel"));
       bar.appendChild(btnCancel);
@@ -5903,24 +5965,41 @@ class MillesimeCard extends HTMLElement {
     });
   }
 
-  _compressImage(fileOrDataUrl, maxSize = 600, quality = 0.7) {
+  async _compressImage(fileOrDataUrl, maxSize = 600, quality = 0.7) {
+    const drawToJpeg = (source, sw, sh) => {
+      let w = sw, h = sh;
+      if (w > h && w > maxSize) { h = Math.round(h * maxSize / w); w = maxSize; }
+      else if (h > maxSize)     { w = Math.round(w * maxSize / h); h = maxSize; }
+      const cv = document.createElement("canvas");
+      cv.width = w; cv.height = h;
+      const ctx = cv.getContext("2d");
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
+      return cv.toDataURL("image/jpeg", quality);
+    };
+
+    // Chemin rapide sans blob: URL (évite les blocages CSP des WebView Android/iOS)
+    if (fileOrDataUrl instanceof Blob && typeof createImageBitmap === "function") {
+      try {
+        const bmp = await createImageBitmap(fileOrDataUrl);
+        try {
+          return drawToJpeg(bmp, bmp.width, bmp.height);
+        } finally {
+          try { bmp.close(); } catch (e) {}
+        }
+      } catch (e) { /* repli FileReader ci-dessous */ }
+    }
+
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        let { width: w, height: h } = img;
-        if (w > h && w > maxSize) { h = Math.round(h * maxSize / w); w = maxSize; }
-        else if (h > maxSize)     { w = Math.round(w * maxSize / h); h = maxSize; }
-        const cv = document.createElement("canvas");
-        cv.width = w; cv.height = h;
-        const ctx = cv.getContext("2d");
-        ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        try { resolve(cv.toDataURL("image/jpeg", quality)); }
+        try { resolve(drawToJpeg(img, img.width, img.height)); }
         catch (e) { reject(e); }
       };
       img.onerror = () => reject(new Error("Image illisible"));
-      if (typeof fileOrDataUrl === "string") img.src = fileOrDataUrl;
-      else {
+      if (typeof fileOrDataUrl === "string") {
+        img.src = fileOrDataUrl;
+      } else {
         const r = new FileReader();
         r.onload = () => { img.src = r.result; };
         r.onerror = () => reject(new Error("Lecture fichier impossible"));
@@ -7285,6 +7364,46 @@ class MillesimeCard extends HTMLElement {
     const wines  = data.wines || [];
     if (!racks.length) { stage.innerHTML = ""; return; }
 
+    const fallbackTo2D = (msg) => {
+      this._unmount3D();
+      this._showToast("warning", msg || "Vue 3D indisponible sur ce navigateur — passage en vue 2D.");
+      this._view = "2d";
+      this._viewTouched = true;
+      this._render();
+    };
+
+    // Vérification préalable WebGL matériel (évite un canvas noir/vide sur desktop
+    // lorsque l'accélération GPU est désactivée ou saturée par une grande cave)
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+    } catch (e1) {
+      try {
+        renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+      } catch (e2) {
+        fallbackTo2D("WebGL indisponible sur ce navigateur — passage en vue 2D.");
+        return;
+      }
+    }
+    const glCtx = renderer.getContext();
+    if (!glCtx || glCtx.isContextLost?.()) {
+      try { renderer.dispose(); } catch (e) {}
+      fallbackTo2D("Contexte WebGL indisponible — passage en vue 2D.");
+      return;
+    }
+    try {
+      const dbg = glCtx.getExtension?.("WEBGL_debug_renderer_info");
+      const gpuName = String(
+        (dbg && glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) ||
+        glCtx.getParameter(glCtx.RENDERER) || ""
+      );
+      if (/swiftshader|llvmpipe|softpipe|basic render driver|software/i.test(gpuName)) {
+        try { renderer.dispose(); renderer.forceContextLoss?.(); } catch (e) {}
+        fallbackTo2D("Accélération matérielle GPU désactivée sur ce navigateur — passage en vue 2D.");
+        return;
+      }
+    } catch (e) {}
+
     // slot occupé → { wine, slotIdx }
     const slotOf = {};
     wines.forEach(w => w.slots?.forEach((s, si) => {
@@ -8152,8 +8271,7 @@ class MillesimeCard extends HTMLElement {
 
     const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
 
-    // ── Renderer HD ──
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    // ── Configuration Renderer HD (créé en amont) ──
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     if (SHADOWS_3D_PCF) {                       // shadow map PCF — inactif par défaut
       renderer.shadowMap.enabled = true;
@@ -8163,17 +8281,31 @@ class MillesimeCard extends HTMLElement {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
 
+    const canvas3d = renderer.domElement;
+    let ctxLossCount = 0;
+    const onCtxLost = (e) => {
+      e.preventDefault();
+      ctxLossCount++;
+      setTimeout(() => {
+        if (this._view === "3d" && (ctxLossCount >= 2 || glCtx.isContextLost?.())) {
+          fallbackTo2D("Mémoire WebGL insuffisante sur cet écran — passage en vue 2D.");
+        }
+      }, 1500);
+    };
+    const onCtxRestored = () => {
+      if (this._view === "3d") requestAnimationFrame(() => this._mount3D());
+    };
+    canvas3d.addEventListener("webglcontextlost", onCtxLost, false);
+    canvas3d.addEventListener("webglcontextrestored", onCtxRestored, false);
+
     stage.innerHTML = "";
     stage.appendChild(renderer.domElement);
     renderer.domElement.style.cssText = "display:block;width:100%;height:100%;border-radius:12px;touch-action:pan-y";
 
-    const glCtx = renderer.getContext();
     const draw = () => {
       // Ne JAMAIS appeler render() sur un contexte perdu : three lit alors
       // gl.getProgramInfoLog() == null et plante sur `null.trim()` (visible via
-      // le chemin PMREM de génération de l'env-map au premier rendu). Un contexte
-      // peut sauter entre deux remontages (rotation/reconnexion) ; on saute le
-      // rendu, le remontage suivant reconstruira une scène saine.
+      // le chemin PMREM de génération de l'env-map au premier rendu).
       if (glCtx.isContextLost?.()) return;
       renderer.render(scene, cam);
     };
@@ -8242,8 +8374,13 @@ class MillesimeCard extends HTMLElement {
     // disparaissaient, et l'image ne correspondant plus à la projection, les
     // taps et le glisser-déposer tombaient à côté. Sur PC, la limite plus élevée
     // masquait le problème — d'où un bug invisible côté développeur.
-    const MAX_TEX = Math.max(2048, Math.min(
-      glCtx?.getParameter?.(glCtx.MAX_TEXTURE_SIZE) || 4096, 8192));
+    const maxTex = glCtx?.getParameter?.(glCtx.MAX_TEXTURE_SIZE) || 4096;
+    const maxRb  = glCtx?.getParameter?.(glCtx.MAX_RENDERBUFFER_SIZE) || 4096;
+    const maxVp  = glCtx?.getParameter?.(glCtx.MAX_VIEWPORT_DIMS);
+    const maxVpH = (maxVp && maxVp[1]) ? maxVp[1] : 4096;
+    // Plafond conservateur 4096 px (évite les échecs MSAA 4× / canvas vides sur
+    // écran Retina/HiDPI desktop quand une cave comporte beaucoup d'étagères)
+    const MAX_TEX = Math.max(2048, Math.min(maxTex, maxRb, maxVpH, 4096));
     const SAFE_PX = Math.floor(MAX_TEX * 0.97);      // marge de sécurité
     const layout = (w) => {
       curW = w;
@@ -8579,22 +8716,6 @@ class MillesimeCard extends HTMLElement {
     });
     ro.observe(stage);
 
-    // ── Mobile : perte de contexte WebGL & bascule d'orientation ──
-    // (porté de la PR #6, crédit Pulpyyyy — unifié avec notre remontage
-    //  idempotent : _mount3D() commence par _unmount3D() + token _mountTok,
-    //  donc onCtxRestored ne peut pas provoquer de double montage)
-    // 1) La WebView peut perdre le contexte WebGL (arrière-plan, mémoire,
-    //    rotation). Sans preventDefault sur "webglcontextlost", le navigateur
-    //    ne restaure JAMAIS le contexte : canvas vide définitivement. On accepte
-    //    la restauration puis on remonte toute la scène (textures, géométries et
-    //    framebuffers GPU sont invalidés par la perte).
-    const canvas3d = renderer.domElement;
-    const onCtxLost     = (e) => e.preventDefault();
-    const onCtxRestored = () => {
-      if (this._view === "3d") requestAnimationFrame(() => this._mount3D());
-    };
-    canvas3d.addEventListener("webglcontextlost", onCtxLost, false);
-    canvas3d.addEventListener("webglcontextrestored", onCtxRestored, false);
     // 2) Certaines WebView vident le back-buffer SANS émettre "webglcontextlost" :
     //    au changement d'orientation, on remesure et on redessine une fois la
     //    nouvelle taille stabilisée (double rAF). Couvre aussi le cas où la
@@ -8631,6 +8752,7 @@ class MillesimeCard extends HTMLElement {
 
     this._three = { renderer, scene, cam, ro, canvas3d, onCtxLost, onCtxRestored, onOrient, onPick, onDown, onMove, onUp, onCancel, syncBulk, bulkDisposables: [bulkRingGeo, bulkRingMat] };
     if (this._bulkMode && this._bulkSel?.size) syncBulk();
+    if (glCtx.isContextLost?.()) { fallbackTo2D("Contexte WebGL perdu au rendu 3D"); return; }
   }
 
   _bind3DOverlays(stage, data, wines) {
@@ -8998,6 +9120,15 @@ const CARD_CSS = `<style>
   --bg-3: color-mix(in srgb, var(--card-background-color, #222) 70%, var(--primary-text-color, white) 30%);
   --bg-4: color-mix(in srgb, var(--card-background-color, #2A2A2A) 55%, var(--primary-text-color, white) 45%);
   --cream: var(--primary-text-color, #EDE0CC);
+  /* v7.2.0 — Texte posé sur les pastilles de verre SOMBRE de la vue 3D
+     (.t3-badge, .t3-rail). Ces pastilles sont volontairement sombres quel que
+     soit le thème, car elles flottent au-dessus du canvas 3D dont le fond est
+     fixe. Leur texte ne doit donc PAS suivre --primary-text-color : en thème
+     clair celui-ci vaut un quasi-noir, et les boutons Modifier/Déplacer/
+     Supprimer devenaient invisibles sur fond noir (signalé par gerardsamara,
+     confirmé par mrgrlscz). Couleur fixe, claire, indépendante du thème. */
+  --on-glass: #EDE0CC;
+  --on-glass-dim: #C08A50;
   --muted: var(--secondary-text-color, #5A5A5A);
   --border: var(--divider-color, #222);
   --wood-dk: color-mix(in srgb, #1C1208 65%, var(--card-background-color, #000) 35%);
@@ -9199,8 +9330,16 @@ const CARD_CSS = `<style>
    CARTE (cqi) ; sous ce plafond, la largeur suit la colonne (1fr) → jamais de
    débordement, quel que soit le nombre de colonnes ou la largeur d'écran. */
 .dot-svg-b { width:100%; max-width:clamp(17px, 5.6cqi, 34px); height:auto; }
-.dot-svg-c { width:100%; max-width:clamp(20px, 6.4cqi, 42px); height:auto; }
-.dot--c-alt .dot-svg-c { max-width:clamp(14px, 4.4cqi, 29px); }  /* tête-bêche pastille : plus petit */
+/* v7.2.0 — Taille de la pastille = ce que l'on voit RÉELLEMENT de la bouteille
+   (signalé par Usernet). Jusqu'ici la correspondance était inversée : le goulot
+   donnait le gros cercle et la piqûre le petit, l'exact contraire de la vue 3D
+   et de la réalité (corps ~7,5 cm de diamètre, goulot ~2,8 cm).
+   La variable alt vaut vrai quand la PIQÛRE est tournée vers l'avant → gros
+   cercle ; faux quand c'est le GOULOT → petit cercle.
+   La cible tactile reste la cellule entière (.dot garde width 100%), la
+   réduction du cercle ne gêne donc pas l'appui sur mobile. */
+.dot-svg-c { width:100%; max-width:clamp(13px, 4.2cqi, 27px); height:auto; }   /* goulot devant */
+.dot--c-alt .dot-svg-c { max-width:clamp(20px, 6.4cqi, 42px); }                /* piqûre devant */
 .dot--empty { opacity:0.3; }
 .dot--empty:hover { opacity:0.55; transform:scale(1.08); }
 .dot--filled { filter:drop-shadow(0 2px 4px var(--dot-glow,rgba(192,57,43,0.35))); }
@@ -9285,19 +9424,20 @@ const CARD_CSS = `<style>
 .t3-badge {
   position:absolute; transform:translateX(-50%); display:flex; align-items:center; gap:6px;
   background:rgba(14,12,10,0.82); border:1px solid #2E2620;
-  border-radius:8px; padding:3px 10px; font-size:clamp(0.77em,1.4cqi,0.98em); color:var(--cream);
+  border-radius:8px; padding:3px 10px; font-size:clamp(0.77em,1.4cqi,0.98em); color:var(--on-glass);
   letter-spacing:0.5px; pointer-events:none; backdrop-filter:blur(3px);
   white-space:nowrap;
 }
 .t3-badge b { color:var(--accent); font-family:var(--font-serif); font-size:1.2em; }
-.t3-badge span { color:var(--wood-lt); font-size:0.9em; }
+.t3-badge span { color:var(--on-glass-dim); font-size:0.9em; }
 .t3-rail {
   position:absolute; right:6px; display:flex; flex-direction:column; gap:10px;
   background:rgba(14,12,10,0.82); border:1px solid #2E2620;
   border-radius:9px; padding:7px 5px; backdrop-filter:blur(3px);
 }
-.t3-rail .icon-btn { opacity:0.6; font-size:1em; }
+.t3-rail .icon-btn { opacity:0.85; font-size:1em; color:var(--on-glass); }
 .t3-rail .icon-btn:hover { opacity:1; }
+.t3-rail .icon-btn:focus-visible { opacity:1; outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
 
 .rack-label {
   background:linear-gradient(90deg,var(--wood-dk),var(--wood-md),var(--wood-lt),var(--wood-md),var(--wood-dk));
