@@ -434,3 +434,33 @@ move_slot:
     slot:
       description: Numéro d'emplacement de destination
       required: true
+
+release_bottles:
+  name: Sortir plusieurs bouteilles
+  description: >-
+    Retire une ou plusieurs bouteilles de la cave en une opération atomique
+    (retrait simple, vente ou cadeau) et archive la sortie dans le journal
+    si le motif est sell ou gift.
+  fields:
+    items:
+      description: "Liste d'emplacements : [{wine_id, rack_id, slot}] (ou slot_idx)"
+      required: true
+    reason:
+      description: "Motif : remove (défaut), sell (vente) ou gift (cadeau)"
+      example: "sell"
+    recipient:
+      description: Nom du destinataire (acheteur ou personne à qui c'est offert)
+    sale_price:
+      description: Montant total de la vente en euros (uniquement pour reason=sell)
+    date:
+      description: Date de sortie (YYYY-MM-DD)
+    comment:
+      description: Commentaire libre sur la sortie
+
+delete_exit:
+  name: Supprimer une sortie du journal
+  description: Supprime une entrée du journal des ventes et cadeaux.
+  fields:
+    exit_id:
+      description: ID de l'entrée du journal des sorties
+      required: true

@@ -1171,6 +1171,9 @@ class MillesimeCard extends HTMLElement {
     this._autoAI = autoAI !== "0";                                           // IA auto dans les accords
     this._three      = null;  // contexte WebGL (vue 3D)
     this._threeModP  = null;  // promesse du module three.js (chargé une fois)
+    this._bulkMode   = false; // mode sélection multiple sur la vue cave
+    this._bulkSel    = new Map(); // clé `${rackId}:${slot}` → { wine_id, rack_id, slot }
+    this._journalTab = "tasting"; // onglet actif du journal ("tasting" | "exits")
   }
 
   setConfig(config) {
@@ -1381,7 +1384,12 @@ class MillesimeCard extends HTMLElement {
       if (!slots.length && all.length) return [];
       return [{ ...w, slots }];
     });
-    return { cellar, cellars, wines, tasting_log: raw?.tasting_log || [], ai_usage: raw?.ai_usage || null };
+    return {
+      cellar, cellars, wines,
+      tasting_log: raw?.tasting_log || [],
+      exit_log:    raw?.exit_log    || [],
+      ai_usage:    raw?.ai_usage    || null,
+    };
   }
 
   // ── Fenêtre de progression IA (v7.0.0) ─────────────────────────────────────
@@ -1478,6 +1486,8 @@ class MillesimeCard extends HTMLElement {
   // Changement de cave active (sélecteur d'en-tête ou fenêtre de gestion)
   _switchCellar(cid) {
     if (!cid || cid === this._cellarId) return;
+    this._bulkMode = false;
+    this._bulkSel?.clear();
     this._cellarId = cid;
     try { localStorage.setItem("millesime-cellar", cid); } catch (e) {}
     this._fetchData();
@@ -1752,9 +1762,10 @@ class MillesimeCard extends HTMLElement {
     if (type === "duplicate") box.innerHTML = this._addSlotFormHTML(opts.wine);
     if (type === "history")   box.innerHTML = this._historyHTML();
     if (type === "drink")     box.innerHTML = this._drinkFormHTML(opts.wine);
+    if (type === "release")   box.innerHTML = this._releaseFormHTML(opts);
     if (type === "slotedit")  box.innerHTML = this._slotEditHTML(opts.wine, opts.slotIdx);
     if (type === "removepick") box.innerHTML = this._removePickHTML(opts.wine);
-    if (type === "journal")   box.innerHTML = this._journalHTML();
+    if (type === "journal")   { if (opts.tab) this._journalTab = opts.tab; box.innerHTML = this._journalHTML(); }
     if (type === "search")    box.innerHTML = this._searchModalHTML();
     if (type === "bottlelist") box.innerHTML = this._bottleListHTML();
     if (type === "racklist")  box.innerHTML = this._rackListHTML();
@@ -1785,6 +1796,7 @@ class MillesimeCard extends HTMLElement {
       this._bindHistory(box);
     }
     if (type === "drink")     this._bindDrinkForm(box, opts.wine);
+    if (type === "release")   this._bindReleaseForm(box, opts);
     if (type === "journal")   this._bindJournal(box);
     if (type === "cellars")   this._bindCellars(box);
     if (type === "sommelier") this._bindSommelier(box);
@@ -3274,7 +3286,10 @@ class MillesimeCard extends HTMLElement {
           : `<div class="mm-notes mm-notes--empty">Aucun commentaire — ✎ Modifier pour en ajouter</div>`}
       </div>
       <div class="mm-footer mm-footer-wrap">
-        <button class="mm-btn mm-btn-drink" id="det-drink">🍷 J'ai bu cette bouteille</button>
+        <div class="mm-footer-primary">
+          <button class="mm-btn mm-btn-drink" id="det-drink">🍷 J'ai bu</button>
+          <button class="mm-btn mm-btn-release" id="det-release">🤝 Vendre / Offrir</button>
+        </div>
         <div class="mm-footer-row">
           <button class="mm-btn mm-btn-danger" id="det-remove">🗑</button>
           <button class="mm-btn mm-btn-ghost"  id="det-price">💰 Prix</button>
@@ -3353,52 +3368,120 @@ class MillesimeCard extends HTMLElement {
 
   // ── Édition d'une bouteille (format / commentaire propres à l'emplacement) ──
 
-  // ── Retrait ciblé (v7.1.7) ────────────────────────────────────────────────
-  // Un vin = une fiche + N emplacements (= N bouteilles physiques). Cet écran
-  // permet enfin de n'en retirer QU'UNE, sans la marquer comme bue.
+  // ── Retrait ciblé / groupé ─────────────────────────────────
+  // Permet de cocher plusieurs bouteilles d'un même vin pour les retirer en une
+  // fois (sans quitter la liste si d'autres exemplaires restent) ou de les
+  // basculer vers « Vendre / Offrir ».
   _removePickHTML(wine) {
     const slots = wine.slots || [];
     return `
       <div class="mm-header">
-        <span class="mm-title">🗑️ Retirer une bouteille</span>
+        <span class="mm-title">🗑️ Retirer des bouteilles</span>
         <button class="mm-close" data-close>✕</button>
       </div>
       <div class="mm-body">
-        <div class="mm-notes mm-tasting" style="margin-bottom:14px">
+        <div class="mm-notes mm-tasting" style="margin-bottom:12px">
           <strong>${esc(wine.name)}${wine.vintage ? " " + esc(wine.vintage) : ""}</strong><br>
-          ${slots.length} bouteilles en cave. Choisissez celle à retirer — les autres restent en place.
-          <br><small>Pour la garder au journal de dégustation, utilisez plutôt « Bue » sur la fiche.</small>
+          ${slots.length} bouteille${slots.length > 1 ? "s" : ""} en cave. Cochez celles à retirer — vous restez sur cet écran tant qu'il en reste.
+          <br><small>Pour la garder au journal de dégustation, utilisez plutôt « J'ai bu ».</small>
+        </div>
+        <div class="rp-toolbar">
+          <button type="button" class="rp-toggle-btn" id="rp-toggle-all">Tout sélectionner</button>
+          <span class="rp-count" id="rp-count">0 / ${slots.length} sélectionnée(s)</span>
         </div>
         <div class="rp-list">
           ${slots.map((s, i) => `
-            <button class="rp-item" data-idx="${i}">
+            <label class="rp-item rp-check-item">
+              <input type="checkbox" class="rp-cb" data-idx="${i}" data-rack-id="${esc(s.rack_id)}" data-slot="${s.slot}">
               <span class="rp-loc">${esc(this._slotLabel(s))}</span>
               ${s.size || s.comment ? `<span class="rp-meta">${esc([s.size, s.comment].filter(Boolean).join(" · "))}</span>` : ""}
-              <span class="rp-act">Retirer</span>
-            </button>`).join("")}
+            </label>`).join("")}
         </div>
       </div>
-      <div class="mm-footer">
-        <button class="mm-btn mm-btn-ghost" data-close>Annuler</button>
-        <button class="mm-btn mm-btn-danger" id="rp-all">🗑️ Retirer tout le vin (${slots.length})</button>
+      <div class="mm-footer mm-footer-wrap">
+        <div class="mm-footer-row">
+          <button class="mm-btn mm-btn-release" id="rp-release" disabled>🤝 Vendre / Offrir (0)</button>
+          <button class="mm-btn mm-btn-danger" id="rp-remove-sel" disabled>🗑️ Retirer (0)</button>
+        </div>
+        <div class="mm-footer-row">
+          <button class="mm-btn mm-btn-ghost" data-close>Fermer</button>
+          <button class="mm-btn mm-btn-ghost" id="rp-all" style="color:#ff8080">🗑️ Tout retirer (${slots.length})</button>
+        </div>
       </div>`;
   }
 
   _bindRemovePick(box, wine) {
-    box.querySelectorAll(".rp-item").forEach((el) =>
-      el.addEventListener("click", async () => {
-        const idx = parseInt(el.dataset.idx) || 0;
-        const s = wine.slots?.[idx] || {};
-        if (await this._confirm(
-          `Retirer la bouteille en ${this._slotLabel(s)} ?\n\n` +
-          `Les ${(wine.slots?.length || 1) - 1} autre(s) exemplaire(s) restent en cave.`
-        )) {
+    const cbs = [...box.querySelectorAll(".rp-cb")];
+    const toggleBtn = box.querySelector("#rp-toggle-all");
+    const countEl = box.querySelector("#rp-count");
+    const btnRelease = box.querySelector("#rp-release");
+    const btnRemove = box.querySelector("#rp-remove-sel");
+    const btnAll = box.querySelector("#rp-all");
+
+    const syncState = () => {
+      cbs.forEach((cb) => cb.closest(".rp-check-item")?.classList.toggle("checked", cb.checked));
+      const n = cbs.filter((cb) => cb.checked).length;
+      if (countEl) countEl.textContent = `${n} / ${cbs.length} sélectionnée${n > 1 ? "s" : ""}`;
+      if (toggleBtn) toggleBtn.textContent = n === cbs.length && cbs.length > 0 ? "Tout désélectionner" : "Tout sélectionner";
+      if (btnRelease) { btnRelease.disabled = n === 0; btnRelease.textContent = `🤝 Vendre / Offrir (${n})`; }
+      if (btnRemove)  { btnRemove.disabled  = n === 0; btnRemove.textContent  = `🗑️ Retirer (${n})`; }
+    };
+
+    cbs.forEach((cb) => cb.addEventListener("change", syncState));
+    toggleBtn?.addEventListener("click", () => {
+      const want = cbs.some((cb) => !cb.checked);
+      cbs.forEach((cb) => { cb.checked = want; });
+      syncState();
+    });
+
+    btnRelease?.addEventListener("click", () => {
+      const checked = cbs.filter((cb) => cb.checked);
+      if (!checked.length) return;
+      const preselectedKeys = new Set(checked.map((cb) => `${cb.dataset.rackId}:${cb.dataset.slot}`));
+      this._closeModal();
+      this._openModal("release", { wine, preselectedKeys });
+    });
+
+    btnRemove?.addEventListener("click", async () => {
+      const checked = cbs.filter((cb) => cb.checked);
+      if (!checked.length) return;
+      const items = checked.map((cb) => ({
+        wine_id: wine.id,
+        rack_id: cb.dataset.rackId,
+        slot: parseInt(cb.dataset.slot),
+      }));
+      const rem = (wine.slots?.length || 0) - items.length;
+      const msg = rem <= 0
+        ? `Retirer les ${items.length} bouteilles de "${wine.name}" de la cave ?`
+        : `Retirer ${items.length} bouteille${items.length > 1 ? "s" : ""} de la cave ?\n\n` +
+          `Les ${rem} autre${rem > 1 ? "s" : ""} exemplaire${rem > 1 ? "s" : ""} restent en place.`;
+      if (!(await this._confirm(msg))) return;
+
+      btnRemove.disabled = true;
+      btnRelease && (btnRelease.disabled = true);
+      btnAll && (btnAll.disabled = true);
+      btnRemove.textContent = "⏳ Retrait...";
+      try {
+        await this._hass.callService(DOMAIN, "release_bottles", { items, reason: "remove" });
+        await this._fetchData();
+        const updatedWine = (this._data?.wines || []).find((w) => w.id === wine.id);
+        this._showToast("success", `${items.length} bouteille${items.length > 1 ? "s" : ""} retirée${items.length > 1 ? "s" : ""} ✓`);
+        if (updatedWine && (updatedWine.slots?.length || 0) > 0) {
+          box.innerHTML = this._removePickHTML(updatedWine);
+          this._bindRemovePick(box, updatedWine);
+          box.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => this._closeModal()));
+        } else {
+          this._selected = null;
           this._closeModal();
-          await this._callService("remove_slot", { wine_id: wine.id, slot_idx: idx });
         }
-      })
-    );
-    box.querySelector("#rp-all")?.addEventListener("click", async () => {
+      } catch (err) {
+        this._showToast("error", "Erreur : " + (err.message || err));
+        syncState();
+        btnAll && (btnAll.disabled = false);
+      }
+    });
+
+    btnAll?.addEventListener("click", async () => {
       const n = wine.slots?.length || 0;
       if (await this._confirm(`Retirer "${wine.name}" et ses ${n} bouteilles de la cave ?`)) {
         this._selected = null;
@@ -3406,6 +3489,7 @@ class MillesimeCard extends HTMLElement {
         await this._callService("remove_wine", { wine_id: wine.id });
       }
     });
+    syncState();
   }
 
   _slotEditHTML(wine, slotIdx) {
@@ -3622,64 +3706,433 @@ class MillesimeCard extends HTMLElement {
     });
   }
 
-  // ── Journal de dégustation ────────────────────────────────────────────────────
+  // ── Formulaire « 🤝 Vendre / Offrir » ──────────────────────────────────────
 
-  _journalHTML() {
-    const log = (this._data?.tasting_log || []).slice().reverse();
-    const totalSpent = log.reduce((s, e) => s + (parseFloat(e.price) || 0), 0);
-    const rated = log.filter(e => (e.my_rating || 0) > 0);
-    const avg = rated.length ? (rated.reduce((s, e) => s + e.my_rating, 0) / rated.length) : 0;
+  _resolveReleaseEntries(opts = {}) {
+    const wine = opts.wine || null;
+    if (wine) {
+      const pre = opts.preselectedKeys ? new Set(opts.preselectedKeys) : null;
+      const slots = wine.slots || [];
+      return slots.map((s, idx) => {
+        const key = `${s.rack_id}:${s.slot}`;
+        return {
+          key,
+          wine_id: wine.id,
+          rack_id: s.rack_id,
+          slot: s.slot,
+          label: this._slotLabel(s),
+          size: s.size || wine.size || "",
+          comment: s.comment || "",
+          price: parseFloat(wine.price) || 0,
+          name: wine.name || "",
+          vintage: wine.vintage || "",
+          type: wine.type || "red",
+          checked: pre ? pre.has(key) : (slots.length === 1 || idx === 0),
+        };
+      });
+    }
+    const winesAll = this._data?.wines || [];
+    const out = [];
+    for (const it of (opts.items || [])) {
+      const w = winesAll.find((x) => x.id === it.wine_id);
+      if (!w) continue;
+      const sl = (w.slots || []).find((s) => s.rack_id === it.rack_id && s.slot === it.slot);
+      if (!sl) continue;
+      out.push({
+        key: `${it.rack_id}:${it.slot}`,
+        wine_id: w.id,
+        rack_id: it.rack_id,
+        slot: it.slot,
+        label: this._slotLabel(sl),
+        size: sl.size || w.size || "",
+        comment: sl.comment || "",
+        price: parseFloat(w.price) || 0,
+        name: w.name || "",
+        vintage: w.vintage || "",
+        type: w.type || "red",
+        checked: true,
+      });
+    }
+    return out;
+  }
+
+  _releaseFormHTML(opts = {}) {
+    const wine = opts.wine || null;
+    const entries = this._resolveReleaseEntries(opts);
+    const initSel = entries.filter((e) => e.checked);
+    const initEst = initSel.reduce((s, e) => s + e.price, 0);
+    const today = new Date().toISOString().slice(0, 10);
+    const recipients = this._recipientSuggestions();
+    const t = wine ? (WINE_TYPES[wine.type] || WINE_TYPES.red) : null;
+    const hdrBg = t ? ` style="background:linear-gradient(135deg,${t.color}18,transparent)"` : "";
+    const allChecked = entries.length > 0 && initSel.length === entries.length;
+
+    let bottlesBlock = "";
+    if (wine) {
+      const hero = `
+        <div class="mm-detail-hero" style="margin-bottom:${entries.length <= 1 ? "14" : "10"}px">
+          <div class="mm-detail-name">${esc(wine.name)}${wine.vintage ? " " + esc(wine.vintage) : ""}</div>
+          <div class="mm-detail-sub">${entries.length <= 1 && entries[0]
+            ? [esc(entries[0].label), entries[0].size && entries[0].size !== "75cl" ? esc(entries[0].size) : "", entries[0].price > 0 ? `${Math.round(entries[0].price * 100) / 100} €` : ""].filter(Boolean).join(" · ")
+            : [wine.producer, wine.appellation].filter(Boolean).map(esc).join(" · ")}</div>
+        </div>`;
+      if (entries.length <= 1) {
+        bottlesBlock = hero;
+      } else {
+        bottlesBlock = hero + `
+          <div class="mm-field">
+            <div class="rp-toolbar">
+              <label class="mm-label" style="margin:0">Bouteilles (<span id="rel-count">${initSel.length}</span> / ${entries.length})</label>
+              <button type="button" class="rp-toggle-btn" id="rel-toggle-all">${allChecked ? "Tout décocher" : "Tout cocher"}</button>
+            </div>
+            <div class="rp-list rp-list--compact">
+              ${entries.map((e, i) => `
+                <label class="rp-item rp-check-item ${e.checked ? "checked" : ""}">
+                  <input type="checkbox" class="rel-cb" data-i="${i}" ${e.checked ? "checked" : ""}>
+                  <span class="rp-loc">${esc(e.label)}</span>
+                  ${e.size || e.comment ? `<span class="rp-meta">${esc([e.size, e.comment].filter(Boolean).join(" · "))}</span>` : ""}
+                </label>`).join("")}
+            </div>
+          </div>`;
+      }
+    } else {
+      bottlesBlock = `
+        <div class="mm-field">
+          <div class="rp-toolbar">
+            <label class="mm-label" style="margin:0">Lot sélectionné (<span id="rel-count">${entries.length}</span> bouteille${entries.length > 1 ? "s" : ""})</label>
+          </div>
+          <div class="rel-list" id="rel-lot">
+            ${entries.map((e, i) => {
+              const wt = WINE_TYPES[e.type] || WINE_TYPES.red;
+              return `
+                <div class="rel-item" data-rel-idx="${i}">
+                  <span class="journal-dot" style="background:${wt.color};margin-top:0"></span>
+                  <div class="rel-item-info">
+                    <div class="rel-item-name">${esc(e.name)}${e.vintage ? " " + esc(e.vintage) : ""}</div>
+                    <div class="rel-item-sub">${esc(e.label)}${e.size && e.size !== "75cl" ? " · " + esc(e.size) : ""}${e.price > 0 ? ` · ${Math.round(e.price * 100) / 100} €` : ""}</div>
+                  </div>
+                  <button type="button" class="rel-item-drop" data-rel-drop="${i}" title="Retirer du lot">✕</button>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>`;
+    }
 
     return `
-      <div class="mm-header">
-        <span class="mm-title">📓 Journal de dégustation</span>
+      <div class="mm-header"${hdrBg}>
+        <span class="mm-title">🤝 Vendre / Offrir</span>
         <button class="mm-close" data-close>✕</button>
       </div>
       <div class="mm-body">
-        ${log.length === 0 ? `
-          <div style="text-align:center;padding:30px 0;color:var(--mm-muted,#555)">
-            <div style="font-size:2.46em;margin-bottom:10px">🍷</div>
-            <div>Aucune bouteille dégustée pour l'instant.</div>
-            <div style="font-size:0.85em;margin-top:6px">Cliquez « J'ai bu cette bouteille » sur une fiche.</div>
-          </div>` : `
-          <div class="hist-summary">
-            <div class="hist-stat">
-              <span class="hist-val">${log.length}</span>
-              <span class="hist-lbl">Dégustées</span>
-            </div>
-            <div class="hist-stat">
-              <span class="hist-val">${avg > 0 ? avg.toFixed(1) : "—"}</span>
-              <span class="hist-lbl">Note moy.</span>
-            </div>
-            <div class="hist-stat">
-              <span class="hist-val">${Math.round(totalSpent)}€</span>
-              <span class="hist-lbl">Total</span>
-            </div>
+        ${bottlesBlock}
+        <div class="mm-field">
+          <label class="mm-label">Type de sortie</label>
+          <div class="sub-tabs" id="rel-reason-tabs" style="margin-bottom:0">
+            <button type="button" class="sub-tab active" data-reason="sell">💰 Vente</button>
+            <button type="button" class="sub-tab" data-reason="gift">🎁 Cadeau / Offert</button>
           </div>
-          <div class="journal-list">
-            ${log.map((e) => {
-              const t = WINE_TYPES[e.type] || WINE_TYPES.red;
-              const r = parseFloat(e.my_rating) || 0;
-              const stars = r > 0 ? "★".repeat(Math.round(r)) + "☆".repeat(5 - Math.round(r)) : "—";
-              return `
-              <div class="journal-row">
-                <div class="journal-main">
-                  <span class="journal-dot" style="background:${t.color}"></span>
-                  <div style="flex:1;min-width:0">
-                    <div class="journal-name">${esc(e.name)}${e.vintage ? " " + esc(e.vintage) : ""}</div>
-                    <div class="journal-sub">${[e.producer, e.appellation].filter(Boolean).map(esc).join(" · ")}</div>
-                    ${e.my_comment ? `<div class="journal-comment">« ${esc(e.my_comment)} »</div>` : ""}
-                  </div>
-                  <button class="journal-del" data-del-tasting="${esc(e.id)}" title="Supprimer">✕</button>
+        </div>
+
+        <div class="mm-field">
+          <label class="mm-label" id="rel-rec-lbl">Vendu à</label>
+          <input class="mm-input" id="rel-recipient" list="rel-recipients" autocomplete="off"
+            placeholder="Nom de l'acheteur / amie...">
+          <datalist id="rel-recipients">
+            ${recipients.map((n) => `<option value="${esc(n)}"></option>`).join("")}
+          </datalist>
+        </div>
+
+        <div class="mm-field" id="rel-price-wrap">
+          <label class="mm-label">Prix total de la vente (€)</label>
+          <input class="mm-input" id="rel-price" type="number" step="0.01" min="0"
+            value="${initEst > 0 ? Math.round(initEst * 100) / 100 : ""}" placeholder="0">
+          <div class="rel-price-hint" id="rel-price-hint"></div>
+        </div>
+
+        <div class="mm-field">
+          <label class="mm-label">Date</label>
+          <input class="mm-input" id="rel-date" type="date" value="${today}">
+        </div>
+
+        <div class="mm-field">
+          <label class="mm-label">Commentaire</label>
+          <textarea class="mm-input mm-textarea" id="rel-comment"
+            placeholder="Ex. Carton de 6, dîner, prix d'ami..."></textarea>
+        </div>
+      </div>
+      <div class="mm-footer">
+        <button class="mm-btn mm-btn-ghost" data-close>Annuler</button>
+        <button class="mm-btn mm-btn-release" id="rel-submit" ${initSel.length === 0 ? "disabled" : ""}>
+          💰 Enregistrer la vente (${initSel.length})
+        </button>
+      </div>`;
+  }
+
+  _bindReleaseForm(box, opts = {}) {
+    const entries = this._resolveReleaseEntries(opts);
+    const wine = opts.wine || null;
+    const dropped = new Set();
+    let reason = "sell";
+    let priceTouched = false;
+
+    const cbs = [...box.querySelectorAll(".rel-cb")];
+    const countEl = box.querySelector("#rel-count");
+    const toggleBtn = box.querySelector("#rel-toggle-all");
+    const priceWrap = box.querySelector("#rel-price-wrap");
+    const priceInput = box.querySelector("#rel-price");
+    const priceHint = box.querySelector("#rel-price-hint");
+    const recLbl = box.querySelector("#rel-rec-lbl");
+    const recInput = box.querySelector("#rel-recipient");
+    const submitBtn = box.querySelector("#rel-submit");
+
+    const selectedEntries = () => {
+      if (wine) {
+        if (entries.length <= 1) return entries;
+        return cbs.filter((cb) => cb.checked).map((cb) => entries[parseInt(cb.dataset.i)]).filter(Boolean);
+      }
+      return entries.filter((_, i) => !dropped.has(i));
+    };
+
+    const syncUI = (updatePrice = true) => {
+      cbs.forEach((cb) => cb.closest(".rp-check-item")?.classList.toggle("checked", cb.checked));
+      const sel = selectedEntries();
+      const n = sel.length;
+      const est = sel.reduce((s, e) => s + (e.price || 0), 0);
+      if (countEl) countEl.textContent = String(n);
+      if (toggleBtn) toggleBtn.textContent = n === cbs.length && cbs.length > 0 ? "Tout décocher" : "Tout cocher";
+      if (updatePrice && !priceTouched && priceInput) {
+        priceInput.value = est > 0 ? String(Math.round(est * 100) / 100) : "";
+      }
+      if (priceHint) {
+        const entered = parseFloat(String(priceInput?.value || "").replace(",", "."));
+        const parts = [];
+        if (est > 0) parts.push(`Valeur fiches : ${Math.round(est * 100) / 100} €`);
+        if (n > 1 && !isNaN(entered) && entered > 0) {
+          parts.push(`soit ${(entered / n).toFixed(2).replace(".", ",")} € / bout.`);
+        }
+        priceHint.textContent = parts.join(" · ");
+      }
+      if (submitBtn) {
+        submitBtn.disabled = n === 0;
+        submitBtn.textContent = reason === "sell"
+          ? `💰 Enregistrer la vente (${n})`
+          : `🎁 Enregistrer le cadeau (${n})`;
+      }
+    };
+
+    cbs.forEach((cb) => cb.addEventListener("change", () => syncUI(true)));
+    toggleBtn?.addEventListener("click", () => {
+      const want = cbs.some((cb) => !cb.checked);
+      cbs.forEach((cb) => { cb.checked = want; });
+      syncUI(true);
+    });
+    box.querySelectorAll("[data-rel-drop]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.dataset.relDrop);
+        dropped.add(idx);
+        btn.closest(".rel-item")?.remove();
+        syncUI(true);
+      })
+    );
+
+    box.querySelectorAll("[data-reason]").forEach((tab) =>
+      tab.addEventListener("click", () => {
+        reason = tab.dataset.reason || "sell";
+        box.querySelectorAll("[data-reason]").forEach((b) => b.classList.toggle("active", b === tab));
+        if (priceWrap) priceWrap.style.display = reason === "sell" ? "" : "none";
+        if (recLbl) recLbl.textContent = reason === "sell" ? "Vendu à" : "Offert à";
+        if (recInput) recInput.placeholder = reason === "sell" ? "Nom de l'acheteur / amie..." : "À qui offrez-vous cette bouteille ?";
+        syncUI(false);
+      })
+    );
+
+    priceInput?.addEventListener("input", () => {
+      priceTouched = true;
+      syncUI(false);
+    });
+
+    submitBtn?.addEventListener("click", async () => {
+      const sel = selectedEntries();
+      if (!sel.length) return;
+      const items = sel.map((e) => ({ wine_id: e.wine_id, rack_id: e.rack_id, slot: e.slot }));
+      const recipient = (recInput?.value || "").trim();
+      const date = box.querySelector("#rel-date")?.value || "";
+      const comment = (box.querySelector("#rel-comment")?.value || "").trim();
+      const payload = { items, reason, recipient, date, comment };
+      if (reason === "sell") {
+        const rawP = String(priceInput?.value || "").trim().replace(",", ".");
+        if (rawP !== "") {
+          const parsed = parseFloat(rawP);
+          if (isNaN(parsed) || parsed < 0) {
+            this._showToast("warning", "Montant de vente invalide.");
+            return;
+          }
+          payload.sale_price = parsed;
+        }
+      }
+
+      submitBtn.textContent = "⏳ Enregistrement...";
+      submitBtn.disabled = true;
+      try {
+        await this._hass.callService(DOMAIN, "release_bottles", payload);
+        this._bulkMode = false;
+        this._bulkSel?.clear();
+        this._selected = null;
+        this._closeModal();
+        await this._fetchData();
+        setTimeout(() => this._fetchData(), 600);
+        this._showToast("success",
+          reason === "sell"
+            ? `Vente de ${items.length} bouteille${items.length > 1 ? "s" : ""} enregistrée 💰`
+            : `${items.length} bouteille${items.length > 1 ? "s" : ""} enregistrée${items.length > 1 ? "s" : ""} en cadeau 🎁`
+        );
+      } catch (err) {
+        this._showToast("error", "Erreur : " + (err.message || err));
+        syncUI(false);
+      }
+    });
+
+    syncUI(false);
+  }
+
+  // ── Journal (Dégustations + Ventes & Cadeaux) ───────────────────────────────
+
+  _journalHTML() {
+    const tab = this._journalTab === "exits" ? "exits" : "tasting";
+    const tastings = (this._data?.tasting_log || []).slice().reverse();
+    const exits = (this._data?.exit_log || []).slice().reverse()
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+
+    const totalSpent = tastings.reduce((s, e) => s + (parseFloat(e.price) || 0), 0);
+    const rated = tastings.filter((e) => (e.my_rating || 0) > 0);
+    const avg = rated.length ? (rated.reduce((s, e) => s + e.my_rating, 0) / rated.length) : 0;
+
+    const soldCount = exits.filter((e) => e.reason === "sell").reduce((s, e) => s + (Number(e.total_bottles) || 0), 0);
+    const giftCount = exits.filter((e) => e.reason === "gift").reduce((s, e) => s + (Number(e.total_bottles) || 0), 0);
+    const cashIn = exits.filter((e) => e.reason === "sell").reduce((s, e) => s + (parseFloat(e.sale_price) || 0), 0);
+    const fmtEur = (v) => {
+      const n = Math.round((parseFloat(v) || 0) * 100) / 100;
+      return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(".", ",");
+    };
+
+    const tastingBody = tastings.length === 0 ? `
+      <div style="text-align:center;padding:30px 0;color:var(--mm-muted,#555)">
+        <div style="font-size:2.46em;margin-bottom:10px">🍷</div>
+        <div>Aucune bouteille dégustée pour l'instant.</div>
+        <div style="font-size:0.85em;margin-top:6px">Cliquez « J'ai bu » sur une fiche.</div>
+      </div>` : `
+      <div class="hist-summary">
+        <div class="hist-stat">
+          <span class="hist-val">${tastings.length}</span>
+          <span class="hist-lbl">Dégustées</span>
+        </div>
+        <div class="hist-stat">
+          <span class="hist-val">${avg > 0 ? avg.toFixed(1) : "—"}</span>
+          <span class="hist-lbl">Note moy.</span>
+        </div>
+        <div class="hist-stat">
+          <span class="hist-val">${Math.round(totalSpent)}€</span>
+          <span class="hist-lbl">Total</span>
+        </div>
+      </div>
+      <div class="journal-list">
+        ${tastings.map((e) => {
+          const t = WINE_TYPES[e.type] || WINE_TYPES.red;
+          const r = parseFloat(e.my_rating) || 0;
+          const stars = r > 0 ? "★".repeat(Math.round(r)) + "☆".repeat(5 - Math.round(r)) : "—";
+          return `
+          <div class="journal-row">
+            <div class="journal-main">
+              <span class="journal-dot" style="background:${t.color}"></span>
+              <div style="flex:1;min-width:0">
+                <div class="journal-name">${esc(e.name)}${e.vintage ? " " + esc(e.vintage) : ""}</div>
+                <div class="journal-sub">${[e.producer, e.appellation].filter(Boolean).map(esc).join(" · ")}</div>
+                ${e.my_comment ? `<div class="journal-comment">« ${esc(e.my_comment)} »</div>` : ""}
+              </div>
+              <button class="journal-del" data-del-tasting="${esc(e.id)}" title="Supprimer">✕</button>
+            </div>
+            <div class="journal-meta">
+              <span class="journal-stars" style="color:${t.color}">${stars}</span>
+              <span class="journal-date">📅 ${esc(e.drunk_date || "?")}</span>
+              ${e.price ? `<span class="journal-price">${esc(String(e.price))}€</span>` : ""}
+            </div>
+          </div>`;
+        }).join("")}
+      </div>`;
+
+    const exitsBody = exits.length === 0 ? `
+      <div style="text-align:center;padding:30px 0;color:var(--mm-muted,#555)">
+        <div style="font-size:2.46em;margin-bottom:10px">🤝</div>
+        <div>Aucune vente ni bouteille offerte enregistrée.</div>
+        <div style="font-size:0.85em;margin-top:6px">Utilisez « 🤝 Vendre / Offrir » sur une fiche ou « ☑️ Sélection » sur la cave.</div>
+      </div>` : `
+      <div class="hist-summary">
+        <div class="hist-stat">
+          <span class="hist-val">${soldCount}</span>
+          <span class="hist-lbl">Vendues</span>
+        </div>
+        <div class="hist-stat">
+          <span class="hist-val">${giftCount}</span>
+          <span class="hist-lbl">Offertes</span>
+        </div>
+        <div class="hist-stat">
+          <span class="hist-val">${fmtEur(cashIn)}€</span>
+          <span class="hist-lbl">Encaissé</span>
+        </div>
+      </div>
+      <div class="journal-list">
+        ${exits.map((e) => {
+          const isSell = e.reason === "sell";
+          const nBot = Number(e.total_bottles) || (e.items || []).reduce((s, it) => s + (Number(it.quantity) || 1), 0);
+          const badge = isSell
+            ? `<span class="journal-badge journal-badge--sell">💰 Vente</span>`
+            : `<span class="journal-badge journal-badge--gift">🎁 Cadeau</span>`;
+          const priceHtml = isSell && e.sale_price != null
+            ? `<span class="journal-price">💰 ${fmtEur(e.sale_price)}€${nBot > 1 && e.sale_price > 0 ? ` <small style="font-weight:400;color:var(--mm-muted)">(${(e.sale_price / nBot).toFixed(2).replace(".", ",")}€/u)</small>` : ""}</span>`
+            : (e.estimated_value > 0
+                ? `<span class="journal-price" style="color:var(--mm-muted);font-weight:500">est. ${fmtEur(e.estimated_value)}€</span>`
+                : "");
+          return `
+          <div class="journal-row">
+            <div class="journal-main">
+              <div style="flex:1;min-width:0">
+                <div class="journal-exit-head">
+                  ${badge}
+                  ${e.recipient ? `<span class="journal-rec">→ ${esc(e.recipient)}</span>` : ""}
+                  <span class="journal-qty">${nBot} bout.</span>
                 </div>
-                <div class="journal-meta">
-                  <span class="journal-stars" style="color:${t.color}">${stars}</span>
-                  <span class="journal-date">📅 ${esc(e.drunk_date || "?")}</span>
-                  ${e.price ? `<span class="journal-price">${esc(String(e.price))}€</span>` : ""}
+                <div class="journal-exit-items">
+                  ${(e.items || []).map((it) => {
+                    const wt = WINE_TYPES[it.type] || WINE_TYPES.red;
+                    return `<div class="journal-exit-item">
+                      <span class="journal-dot journal-dot--sm" style="background:${wt.color}"></span>
+                      <span>${esc(it.name)}${it.vintage ? " " + esc(it.vintage) : ""}${it.size && it.size !== "75cl" ? ` <small>(${esc(it.size)})</small>` : ""}${it.quantity > 1 ? ` <b>×${it.quantity}</b>` : ""}</span>
+                    </div>`;
+                  }).join("")}
                 </div>
-              </div>`;
-            }).join("")}
-          </div>`}
+                ${e.comment ? `<div class="journal-comment">« ${esc(e.comment)} »</div>` : ""}
+              </div>
+              <button class="journal-del" data-del-exit="${esc(e.id)}" title="Supprimer">✕</button>
+            </div>
+            <div class="journal-meta">
+              <span class="journal-date">📅 ${esc(e.date || "?")}</span>
+              ${priceHtml}
+            </div>
+          </div>`;
+        }).join("")}
+      </div>`;
+
+    return `
+      <div class="mm-header">
+        <span class="mm-title">📓 Journal</span>
+        <button class="mm-close" data-close>✕</button>
+      </div>
+      <div class="mm-body">
+        <div class="sub-tabs" style="margin-bottom:12px">
+          <button type="button" class="sub-tab ${tab === "tasting" ? "active" : ""}" data-jtab="tasting">🍷 Dégustations (${tastings.length})</button>
+          <button type="button" class="sub-tab ${tab === "exits" ? "active" : ""}" data-jtab="exits">🤝 Ventes &amp; Cadeaux (${exits.length})</button>
+        </div>
+        ${tab === "exits" ? exitsBody : tastingBody}
       </div>
       <div class="mm-footer">
         <button class="mm-btn mm-btn-ghost" data-close>Fermer</button>
@@ -3687,17 +4140,40 @@ class MillesimeCard extends HTMLElement {
   }
 
   _bindJournal(box) {
+    const refreshJournal = () => {
+      box.innerHTML = this._journalHTML();
+      this._bindJournal(box);
+      box.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => this._closeModal()));
+    };
+    box.querySelectorAll("[data-jtab]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this._journalTab = btn.dataset.jtab === "exits" ? "exits" : "tasting";
+        refreshJournal();
+      })
+    );
     box.querySelectorAll("[data-del-tasting]").forEach((btn) =>
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         if (!(await this._confirm("Supprimer cette dégustation du journal ?"))) return;
         try {
           await this._hass.callService(DOMAIN, "delete_tasting", { tasting_id: btn.dataset.delTasting });
-          await new Promise(r => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 500));
           await this._fetchData();
-          box.innerHTML = this._journalHTML();
-          this._bindJournal(box);
-          box.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => this._closeModal()));
+          refreshJournal();
+        } catch (err) {
+          this._showToast("error", "Erreur : " + (err.message || err));
+        }
+      })
+    );
+    box.querySelectorAll("[data-del-exit]").forEach((btn) =>
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!(await this._confirm("Supprimer cette sortie du journal ?\n(Les bouteilles restent retirées de la cave.)"))) return;
+        try {
+          await this._hass.callService(DOMAIN, "delete_exit", { exit_id: btn.dataset.delExit });
+          await new Promise((r) => setTimeout(r, 500));
+          await this._fetchData();
+          refreshJournal();
         } catch (err) {
           this._showToast("error", "Erreur : " + (err.message || err));
         }
@@ -4956,6 +5432,12 @@ class MillesimeCard extends HTMLElement {
       this._openModal("drink", { wine });
     });
 
+    // Vendre / Offrir
+    box.querySelector("#det-release")?.addEventListener("click", () => {
+      this._closeModal();
+      this._openModal("release", { wine });
+    });
+
     // Estimer le prix
     box.querySelector("#det-price")?.addEventListener("click", async () => {
       const btn   = box.querySelector("#det-price");
@@ -5026,11 +5508,12 @@ class MillesimeCard extends HTMLElement {
 
   _render() {
     this._hideBottlePanel();   // éviter un panneau orphelin après reconstruction du DOM
+    this._bulkPrune();
     const data   = this._data || DEFAULT_DATA();
     const racks = data.cellar?.racks || [];
     const wines  = data.wines || [];
     this._writeRoot(CARD_CSS + this._fontCSS() + `
-      <div class="card">
+      <div class="card${this._bulkMode ? " card--bulk" : ""}">
         ${this._renderHeader(data, wines)}
         ${this._renderFilters()}
         <div class="cellar">
@@ -5043,6 +5526,7 @@ class MillesimeCard extends HTMLElement {
                     return racks.map((f, i) => this._renderRack(f, wines, i, maxCols)).join("");
                   })())}
         </div>
+        <div id="bulk-bar-zone">${this._renderBulkBarHTML()}</div>
       </div>`);
     this._bindCardListeners(data, wines);
     if (this._view === "3d") this._mount3D(); else this._unmount3D();
@@ -5545,6 +6029,16 @@ class MillesimeCard extends HTMLElement {
     return [...set].sort((a, b) => a.localeCompare(b));
   }
 
+  _recipientSuggestions() {
+    // Noms déjà saisis pour les ventes / cadeaux + donateurs
+    const set = new Set(this._donorSuggestions());
+    for (const e of (this._data?.exit_log || [])) {
+      const r = (e.recipient || "").trim();
+      if (r) set.add(r);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }
+
   _sensorVal(entityId) {
     // Valeur courante d'un capteur, lue en temps réel depuis hass.states
     if (!entityId || !this._hass) return null;
@@ -5562,8 +6056,6 @@ class MillesimeCard extends HTMLElement {
     const cellar = this._data?.cellar || {};
     const temp = this._sensorVal(cellar.temp_entity);
     const humid = this._sensorVal(cellar.humid_entity);
-    // v7.1.0 : « À ouvrir » a rejoint la rangée d'actions du header — les
-    // capteurs occupent désormais toute la largeur.
     return `
       <div class="env-row">
         <div class="env-box ${cellar.temp_entity ? "env-clickable" : "env-empty"}" id="env-temp" title="Température">
@@ -5572,7 +6064,121 @@ class MillesimeCard extends HTMLElement {
         <div class="env-box ${cellar.humid_entity ? "env-clickable" : "env-empty"}" id="env-humid" title="Hygrométrie">
           <span class="env-value">💧 ${humid ? `${humid.value}${humid.unit || "%"}` : "—"}</span>
         </div>
+        <button type="button" class="env-box env-clickable env-bulk-btn ${this._bulkMode ? "env-bulk-btn--active" : ""}"
+          id="btn-bulk-mode" title="Sélection multiple : vendre, offrir ou retirer plusieurs bouteilles">
+          <span class="env-value">☑️ <span class="env-bulk-lbl">Sélection</span></span>
+        </button>
       </div>`;
+  }
+
+  // ── Mode sélection multiple sur la vue cave ──────────────────────────────
+
+  _bulkKey(rackId, slot) { return `${rackId}:${slot}`; }
+
+  _bulkPrune() {
+    if (!this._bulkSel?.size) return;
+    const live = new Map();
+    for (const w of (this._data?.wines || [])) {
+      for (const s of (w.slots || [])) live.set(this._bulkKey(s.rack_id, s.slot), w.id);
+    }
+    for (const [k, it] of this._bulkSel.entries()) {
+      const wid = live.get(k);
+      if (!wid) this._bulkSel.delete(k);
+      else if (it.wine_id !== wid) it.wine_id = wid;
+    }
+  }
+
+  _renderBulkBarHTML() {
+    if (!this._bulkMode) return "";
+    const wines = this._data?.wines || [];
+    const byId = new Map(wines.map((w) => [w.id, w]));
+    const n = this._bulkSel.size;
+    let est = 0;
+    for (const it of this._bulkSel.values()) {
+      const w = byId.get(it.wine_id);
+      est += parseFloat(w?.price || 0) || 0;
+    }
+    const label = n > 0
+      ? `<b>${n}</b> bouteille${n > 1 ? "s" : ""}${est > 0 ? ` · ~${Math.round(est)}€` : ""}`
+      : `Touchez les bouteilles à sélectionner`;
+    return `
+      <div class="bulk-bar" id="bulk-bar">
+        <div class="bulk-info">${label}</div>
+        <div class="bulk-actions">
+          <button type="button" class="bulk-btn bulk-btn--release" id="bulk-release" ${n === 0 ? "disabled" : ""}>🤝 Vendre / Offrir</button>
+          <button type="button" class="bulk-btn bulk-btn--remove" id="bulk-remove" ${n === 0 ? "disabled" : ""}>🗑️ Retirer</button>
+          <button type="button" class="bulk-btn bulk-btn--cancel" id="bulk-cancel" title="Quitter la sélection">✕</button>
+        </div>
+      </div>`;
+  }
+
+  _updateBulkBar() {
+    const zone = this.shadowRoot?.getElementById("bulk-bar-zone");
+    if (!zone) return;
+    zone.innerHTML = this._renderBulkBarHTML();
+    this._bindBulkBar();
+  }
+
+  _bindBulkBar() {
+    const s = this.shadowRoot;
+    if (!s) return;
+    s.getElementById("bulk-cancel")?.addEventListener("click", () => this._toggleBulkMode(false));
+    s.getElementById("bulk-release")?.addEventListener("click", () => {
+      if (!this._bulkSel.size) return;
+      this._openModal("release", { items: [...this._bulkSel.values()] });
+    });
+    const btnRm = s.getElementById("bulk-remove");
+    const btnRel = s.getElementById("bulk-release");
+    btnRm?.addEventListener("click", async () => {
+      if (!this._bulkSel.size) return;
+      const items = [...this._bulkSel.values()];
+      if (!(await this._confirm(
+        `Retirer ${items.length} bouteille${items.length > 1 ? "s" : ""} de la cave ?\n\n` +
+        `Aucune entrée ne sera ajoutée au journal des ventes/cadeaux.`
+      ))) return;
+      btnRm.disabled = true;
+      btnRel && (btnRel.disabled = true);
+      btnRm.textContent = "⏳...";
+      try {
+        await this._hass.callService(DOMAIN, "release_bottles", { items, reason: "remove" });
+        this._bulkMode = false;
+        this._bulkSel.clear();
+        await this._fetchData();
+        setTimeout(() => this._fetchData(), 600);
+        this._showToast("success", `${items.length} bouteille${items.length > 1 ? "s" : ""} retirée${items.length > 1 ? "s" : ""} ✓`);
+      } catch (err) {
+        this._showToast("error", "Erreur : " + (err.message || err));
+        this._updateBulkBar();
+      }
+    });
+  }
+
+  _toggleBulkMode(force) {
+    this._bulkMode = typeof force === "boolean" ? force : !this._bulkMode;
+    if (this._bulkMode) {
+      this._hideBottlePanel();
+    } else {
+      this._bulkSel.clear();
+      this.shadowRoot?.querySelectorAll(".dot--bulk").forEach((d) => d.classList.remove("dot--bulk"));
+    }
+    this.shadowRoot?.querySelector(".card")?.classList.toggle("card--bulk", this._bulkMode);
+    this.shadowRoot?.getElementById("btn-bulk-mode")?.classList.toggle("env-bulk-btn--active", this._bulkMode);
+    this._three?.syncBulk?.();
+    this._updateBulkBar();
+  }
+
+  _toggleBulkItem(wineId, rackId, slot, dotEl) {
+    if (!wineId || !rackId || isNaN(slot)) return;
+    const k = this._bulkKey(rackId, slot);
+    if (this._bulkSel.has(k)) {
+      this._bulkSel.delete(k);
+      dotEl?.classList.remove("dot--bulk");
+    } else {
+      this._bulkSel.set(k, { wine_id: wineId, rack_id: rackId, slot });
+      dotEl?.classList.add("dot--bulk");
+    }
+    this._three?.syncBulk?.();
+    this._updateBulkBar();
   }
 
   // Page "À ouvrir" : 4 onglets depuis v7.0.1 (Accords, Envie de…, Apogée, Occasions)
@@ -6584,8 +7190,9 @@ class MillesimeCard extends HTMLElement {
             ? `<svg class="dot-svg-c" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block"><circle cx="5" cy="5" r="4.5" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="0.8" stroke-dasharray="1.8 1.2"/></svg>`
             : BOTTLE_GHOST());
 
+      const isBulk = !!(wine && this._bulkMode && this._bulkSel?.has(this._bulkKey(rack.id, i)));
       const dotEl = `<div
-        class="dot ${wine ? "dot--filled" : "dot--empty"} ${sel ? "dot--selected" : ""} ${!isCircle && alt ? "dot--alt" : ""} ${isCircle && alt ? "dot--c-alt" : ""}"
+        class="dot ${wine ? "dot--filled" : "dot--empty"} ${sel ? "dot--selected" : ""} ${isBulk ? "dot--bulk" : ""} ${!isCircle && alt ? "dot--alt" : ""} ${isCircle && alt ? "dot--c-alt" : ""}"
         data-slot="${i}" data-rack-id="${rack.id}" data-wine-id="${wine?.id || ""}" data-slot-idx="${slotIdx}"
         style="${dotStyle}"
         title="${wine
@@ -6707,6 +7314,7 @@ class MillesimeCard extends HTMLElement {
           m.dispose();
         });
       });
+      t.bulkDisposables?.forEach((d) => d?.dispose?.());
       t.renderer.dispose();
       // Libérer IMMÉDIATEMENT le contexte WebGL. Sans ça, dispose() seul laisse le
       // contexte vivant jusqu'au GC : les remontages (rotation/reconnexion) les
@@ -7262,6 +7870,10 @@ class MillesimeCard extends HTMLElement {
       for (const o of _upperGhosts) o.visible = on;
     };
     const goldMat  = new THREE.MeshBasicMaterial({ color: 0xC9A84C });
+    const bulkRingGeo = new THREE.RingGeometry(0.40, 0.51, 32);
+    const bulkRingMat = new THREE.MeshBasicMaterial({
+      color: 0xF0C850, side: THREE.DoubleSide, depthTest: false,
+    });
 
     // ── Construction des casiers, étagère par étagère (fidèle à la grille 2D) ──
     // Un "rack" de données = un casier indépendant : largeur propre (colonnes ×
@@ -7852,6 +8464,12 @@ class MillesimeCard extends HTMLElement {
         return;
       }
       const u = hit.object.userData;
+      if (this._bulkMode) {
+        if (u.empty) return;
+        const wine = wines.find((w) => w.id === u.wineId);
+        if (wine) this._toggleBulkItem(wine.id, u.rackId, u.slot, null);
+        return;
+      }
       if (u.empty) {
         this._openModal("bottle", { slot: { rack_id: u.rackId, slot: u.slot } });
         return;
@@ -7874,7 +8492,7 @@ class MillesimeCard extends HTMLElement {
     let hoverObj = null;      // objet 3D correspondant (pour le placement optimiste)
 
     const onDown = (e) => {
-      if (!e.isPrimary) return;
+      if (!e.isPrimary || this._bulkMode) return;
       // v7.1.9 CORRECTIF : ne chercher QUE parmi les bouteilles.
       // pickAt révèle temporairement les emplacements vides des couches hautes
       // (pour qu'ils restent tappables malgré visible=false). En superposition,
@@ -8110,12 +8728,31 @@ class MillesimeCard extends HTMLElement {
       }));
     window.addEventListener("orientationchange", onOrient);
 
-    this._three = { renderer, scene, cam, ro, canvas3d, onCtxLost, onCtxRestored, onOrient, onPick, onDown, onMove, onUp, onCancel };
+    const syncBulk = () => {
+      for (const o of pickables) {
+        const u = o.userData;
+        if (!u || u.empty || !u.wineId || !o.parent) continue;
+        const grp = o.parent;
+        const want = !!(this._bulkMode && this._bulkSel?.has(this._bulkKey(u.rackId, u.slot)));
+        if (want && !grp._bulkHalo) {
+          const h = new THREE.Mesh(bulkRingGeo, bulkRingMat);
+          const parity = u.base?.parity || 0;
+          const zFront = parity === 1 ? -(u.half || 1.5) * 0.85 : (u.tip || 1.5) * 0.50;
+          h.position.set(0, u.rest || 0.42, zFront);
+          h.renderOrder = 20;
+          grp.add(h);
+          grp._bulkHalo = h;
+        } else if (!want && grp._bulkHalo) {
+          grp.remove(grp._bulkHalo);
+          grp._bulkHalo = null;
+        }
+      }
+      draw();
+    };
 
-    if (glCtx.isContextLost?.()) {
-      fallbackTo2D("Contexte WebGL perdu au rendu 3D — passage en vue 2D.");
-      return;
-    }
+    this._three = { renderer, scene, cam, ro, canvas3d, onCtxLost, onCtxRestored, onOrient, onPick, onDown, onMove, onUp, onCancel, syncBulk, bulkDisposables: [bulkRingGeo, bulkRingMat] };
+    if (this._bulkMode && this._bulkSel?.size) syncBulk();
+    if (glCtx.isContextLost?.()) { fallbackTo2D("Contexte WebGL perdu au rendu 3D"); return; }
   }
 
   _bind3DOverlays(stage, data, wines) {
@@ -8185,6 +8822,8 @@ class MillesimeCard extends HTMLElement {
       const ent = this._data?.cellar?.humid_entity;
       if (ent) this._openModal("envhistory", { entity: ent, kind: "humidity" });
     });
+    s.getElementById("btn-bulk-mode")?.addEventListener("click", () => this._toggleBulkMode());
+    this._bindBulkBar();
 
     // v7.0.1 : le sélecteur de vue vit dans ⚙️ Options ; le header ouvre le Sommelier IA
     s.getElementById("btn-sommelier-top")?.addEventListener("click", () => this._openModal("sommelier"));
@@ -8225,6 +8864,11 @@ class MillesimeCard extends HTMLElement {
       dot.addEventListener("click", () => {
         // Un glisser tactile vient de se terminer → on neutralise le click induit
         if (this._suppressClick) { this._suppressClick = false; return; }
+        if (this._bulkMode) {
+          if (!wine) return;
+          this._toggleBulkItem(wine.id, rackId, slot, dot);
+          return;
+        }
         // Case vide → formulaire d'ajout (souris comme tactile)
         if (!wine) { this._openModal("bottle", { slot: { rack_id: rackId, slot } }); return; }
         if (this._lastPT === "touch") {
@@ -8281,6 +8925,7 @@ class MillesimeCard extends HTMLElement {
     s.querySelectorAll(".dot--filled").forEach((dot) => {
       dot.setAttribute("draggable", "true");
       dot.addEventListener("dragstart", (e) => {
+        if (this._bulkMode) { e.preventDefault(); return; }
         const wineId  = dot.dataset.wineId;
         const slotIdx = dot.dataset.slotIdx;
         if (!wineId) return;
@@ -8363,7 +9008,7 @@ class MillesimeCard extends HTMLElement {
         clearOver();
       };
       dot.addEventListener("touchstart", (e) => {
-        if (!dot.dataset.wineId || e.touches.length !== 1) return;
+        if (this._bulkMode || !dot.dataset.wineId || e.touches.length !== 1) return;
         const t = e.touches[0];
         td = { x0: t.clientX, y0: t.clientY, timer: null, active: false };
         td.timer = setTimeout(() => {
@@ -8444,7 +9089,7 @@ class MillesimeCard extends HTMLElement {
 
 // ── Utilitaires ────────────────────────────────────────────────────────────────
 
-const DEFAULT_DATA = () => ({ cellar: { id: "main", name: "Millésime", racks: [] }, cellars: [{ id: "main", name: "Millésime", racks: [] }], wines: [], tasting_log: [] });
+const DEFAULT_DATA = () => ({ cellar: { id: "main", name: "Millésime", racks: [] }, cellars: [{ id: "main", name: "Millésime", racks: [] }], wines: [], tasting_log: [], exit_log: [] });
 
 function _drow(label, value) {
   if (!value) return "";
@@ -8630,6 +9275,9 @@ const CARD_CSS = `<style>
 .env-clickable:hover { background:var(--bg-3); border-color:var(--header-accent,var(--red)); }
 .env-clickable:active { transform:scale(0.97); }
 .env-empty { opacity:0.5; }
+.env-bulk-btn { flex:0 0 auto; padding:7px 11px; color:var(--cream); font-family:inherit; }
+.env-bulk-btn--active { background:rgba(201,168,76,0.22); border-color:#C9A84C; }
+.env-bulk-btn--active .env-value { color:#F0C850; }
 /* Bouton « À ouvrir » (même gabarit que les zones T°/hygro) */
 .env-open-active .env-open-label { color:#fff; }
 .filters {
@@ -8697,6 +9345,20 @@ const CARD_CSS = `<style>
 .dot--filled { filter:drop-shadow(0 2px 4px var(--dot-glow,rgba(192,57,43,0.35))); }
 .dot--filled:hover { transform:scale(1.12) translateY(-2px); filter:drop-shadow(0 4px 8px var(--dot-glow,rgba(192,57,43,0.6))); }
 .dot--selected { filter:drop-shadow(0 0 5px var(--gold)) drop-shadow(0 2px 5px var(--dot-glow,rgba(192,57,43,0.4))); transform:scale(1.1); }
+.dot--bulk {
+  position:relative; z-index:4; transform:scale(1.08);
+  filter:drop-shadow(0 0 5px #F0C850) drop-shadow(0 2px 6px rgba(240,200,80,0.48));
+}
+.dot--bulk::after {
+  content:"✓"; position:absolute; top:1px; right:2px;
+  width:15px; height:15px; border-radius:50%;
+  background:#F0C850; color:#1A1308; border:1.5px solid #1A1308;
+  font-size:10px; font-weight:900; line-height:13px; text-align:center;
+  pointer-events:none; box-shadow:0 1px 4px rgba(0,0,0,0.65);
+}
+.card--bulk .dot--empty { pointer-events:none; opacity:0.16; }
+.card--bulk .dot--filled { cursor:pointer; }
+.card--bulk .view3d-stage canvas { cursor:pointer; }
 @keyframes bottle-flash {
   0%, 100% { filter:drop-shadow(0 0 4px var(--gold)); }
   50% { filter:drop-shadow(0 0 14px var(--gold)) drop-shadow(0 0 22px var(--gold)); }
@@ -8714,6 +9376,31 @@ const CARD_CSS = `<style>
 .dot--alt { transform:rotate(180deg); }
 .dot--alt:hover { transform:rotate(180deg) scale(1.12) translateY(2px); }
 .dot--alt.dot--selected { transform:rotate(180deg) scale(1.1); }
+.dot--alt.dot--bulk { transform:rotate(180deg) scale(1.08); }
+.dot--alt.dot--bulk:hover { transform:rotate(180deg) scale(1.12) translateY(2px); }
+.dot--alt.dot--bulk::after { top:auto; bottom:1px; right:auto; left:2px; transform:rotate(180deg); }
+/* Bandeau flottant sélection multiple */
+.bulk-bar {
+  position:sticky; bottom:8px; z-index:25; margin:8px 12px 10px;
+  padding:9px 12px; border-radius:12px;
+  background:rgba(20,16,14,0.94); border:1px solid #C9A84C;
+  box-shadow:0 8px 24px rgba(0,0,0,0.55); backdrop-filter:blur(6px);
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+}
+.bulk-info { font-size:0.88em; color:var(--cream); }
+.bulk-info b { color:#F0C850; font-family:var(--font-serif); font-size:1.12em; }
+.bulk-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-left:auto; }
+.bulk-btn {
+  border:1px solid var(--border); border-radius:8px; padding:7px 11px;
+  font-size:0.84em; font-weight:600; cursor:pointer; font-family:var(--font-sans); transition:all 0.13s;
+}
+.bulk-btn:disabled { opacity:0.4; cursor:not-allowed; }
+.bulk-btn--release { background:linear-gradient(135deg,#8F6B20,#C9982B); border-color:#D8B25C; color:#181209; }
+.bulk-btn--release:hover:not(:disabled) { filter:brightness(1.08); }
+.bulk-btn--remove { background:rgba(160,30,30,0.22); border-color:#8c2a2a; color:#ff8e8e; }
+.bulk-btn--remove:hover:not(:disabled) { background:rgba(160,30,30,0.36); }
+.bulk-btn--cancel { background:var(--bg-2); color:var(--muted); padding:7px 10px; }
+.bulk-btn--cancel:hover { color:var(--cream); }
 .dot--dragging { opacity:0.25 !important; cursor:grabbing !important; }
 .dot--grab { transform:scale(1.3) translateY(-3px) !important; filter:drop-shadow(0 0 9px var(--gold)) !important; opacity:1 !important; position:relative; z-index:6; cursor:grabbing; }
 .dot--filled[draggable="true"] { cursor:grab; }
@@ -8823,6 +9510,8 @@ const CARD_CSS = `<style>
   .cellar { padding:5px 4px; }
   .header { padding:6px 7px 5px; gap:5px; }
   .env-row { padding:4px 7px; gap:4px; }
+  .env-bulk-lbl { display:none; }
+  .env-bulk-btn { padding:5px 8px; }
   .env-open-label { font-size:0.72em; }
   .header-tagline { display:none; }            /* gain de hauteur, le nom suffit */
   .header-glass { width:20px; }
@@ -9096,17 +9785,43 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .cf-t { font-size:0.66em; color:var(--mm-muted); text-transform:uppercase; letter-spacing:0.5px; }
 .cf-v { font-size:0.93em; line-height:1.35; word-break:break-word; }
 .cf-flag { font-size:0.71em; color:#d98; margin-top:7px; line-height:1.45; }
-/* ── Retrait ciblé d'une bouteille (v7.1.7) ── */
+/* ── Retrait ciblé / groupé d'une bouteille ── */
+.rp-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+.rp-toggle-btn {
+  background:var(--mm-bg2); border:1px solid var(--mm-border); border-radius:7px;
+  color:var(--mm-text); font-size:0.78em; font-weight:600; padding:5px 10px; cursor:pointer;
+}
+.rp-toggle-btn:hover { border-color:var(--mm-accent); }
+.rp-count { font-size:0.78em; color:var(--mm-muted); font-weight:600; }
 .rp-list { display:flex; flex-direction:column; gap:7px; }
+.rp-list--compact { max-height:190px; overflow-y:auto; padding-right:2px; }
 .rp-item {
   display:flex; align-items:center; gap:10px; width:100%; padding:13px 14px;
   background:var(--mm-bg2); border:1px solid var(--mm-border); border-radius:10px;
   color:var(--mm-text); font-size:0.92em; cursor:pointer; text-align:left; transition:all 0.13s;
 }
 .rp-item:hover { border-color:#8c0a0a; background:rgba(140,10,10,0.14); }
+.rp-check-item { padding:10px 12px; }
+.rp-check-item:hover { border-color:var(--mm-accent); background:var(--mm-bg2); }
+.rp-check-item.checked { border-color:#C9A84C; background:rgba(201,168,76,0.14); }
+.rp-cb, .rel-cb { width:17px; height:17px; accent-color:#C9A84C; cursor:pointer; flex-shrink:0; }
 .rp-loc { font-weight:600; }
-.rp-meta { color:var(--mm-muted); font-size:0.82em; }
+.rp-meta { color:var(--mm-muted); font-size:0.82em; margin-left:auto; text-align:right; }
 .rp-act { margin-left:auto; color:#ff6b6b; font-size:0.84em; font-weight:600; }
+.rel-list { display:flex; flex-direction:column; gap:6px; max-height:195px; overflow-y:auto; padding-right:2px; }
+.rel-item {
+  display:flex; align-items:center; gap:9px; padding:8px 10px;
+  background:var(--mm-bg2); border:1px solid var(--mm-border); border-radius:9px;
+}
+.rel-item-info { flex:1; min-width:0; }
+.rel-item-name { font-size:0.9em; font-weight:600; color:var(--mm-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.rel-item-sub { font-size:0.76em; color:var(--mm-muted); }
+.rel-item-drop {
+  background:none; border:none; color:var(--mm-muted); cursor:pointer;
+  font-size:0.95em; padding:4px 6px; flex-shrink:0;
+}
+.rel-item-drop:hover { color:#ff6b6b; }
+.rel-price-hint { font-size:0.76em; color:var(--mm-muted); margin-top:4px; min-height:1.1em; }
 /* Filtres du Profil de garde (v7.0.1) */
 .apo-filters { display:flex; gap:8px; margin-bottom:12px; }
 /* ── Personnalisation des icônes (v7.1.0) ── */
@@ -9434,6 +10149,8 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 
 /* ── Footer fiche détail : bouton "J'ai bu" pleine largeur + ligne d'actions ── */
 .mm-footer-wrap { flex-direction:column; gap:8px; }
+.mm-footer-primary { display:flex; gap:8px; width:100%; }
+.mm-footer-primary .mm-btn { flex:1; min-width:0; width:auto; font-size:0.95em; padding:10px 8px; }
 .mm-footer-row { display:flex; gap:6px; width:100%; }
 .mm-footer-row .mm-btn { flex:1; min-width:0; font-size:0.85em; padding:8px 6px; }
 .mm-btn-drink {
@@ -9441,6 +10158,12 @@ select.mm-pick:focus { border-color:var(--mm-red); }
   border:1px solid #C0394A; font-size:1em; padding:11px;
 }
 .mm-btn-drink:hover { background:linear-gradient(135deg,#8B2030,#B83042); transform:translateY(-1px); }
+.mm-btn-release {
+  background:linear-gradient(135deg,#8F6B20,#C9982B); color:#181209;
+  border:1px solid #D8B25C; font-weight:700;
+}
+.mm-btn-release:hover:not(:disabled) { filter:brightness(1.08); transform:translateY(-1px); }
+.mm-btn-release:disabled, .mm-btn-danger:disabled { opacity:0.42; cursor:not-allowed; transform:none; }
 
 /* ── Sélecteur d'étoiles ── */
 .mm-stars { display:flex; gap:6px; font-size:2.3em; line-height:1; cursor:pointer; }
@@ -9484,6 +10207,17 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .journal-stars { font-size:1.08em; letter-spacing:1px; }
 .journal-date { font-size:0.77em; color:var(--mm-muted); }
 .journal-price { font-size:0.85em; color:var(--mm-text); font-weight:600; margin-left:auto; font-family:var(--font-serif); }
+.journal-exit-head { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-bottom:6px; }
+.journal-badge {
+  font-size:0.74em; font-weight:700; padding:2px 8px; border-radius:999px;
+}
+.journal-badge--sell { background:rgba(201,168,76,0.2); color:#F0C850; border:1px solid rgba(201,168,76,0.45); }
+.journal-badge--gift { background:rgba(39,174,143,0.18); color:#5CE0C0; border:1px solid rgba(39,174,143,0.45); }
+.journal-rec { font-size:0.92em; font-weight:600; color:var(--mm-text); }
+.journal-qty { font-size:0.78em; color:var(--mm-muted); margin-left:auto; font-weight:600; }
+.journal-exit-items { display:flex; flex-direction:column; gap:3px; }
+.journal-exit-item { display:flex; align-items:center; gap:7px; font-size:0.88em; color:var(--mm-text); line-height:1.35; }
+.journal-dot--sm { width:8px; height:8px; margin-top:0; }
 
 `;
 
