@@ -1174,6 +1174,7 @@ class MillesimeCard extends HTMLElement {
     this._bulkMode   = false; // mode sélection multiple sur la vue cave
     this._bulkSel    = new Map(); // clé `${rackId}:${slot}` → { wine_id, rack_id, slot }
     this._journalTab = "tasting"; // onglet actif du journal ("tasting" | "exits")
+    this._journalPendingOnly = false; // filtre "⏳ À noter" dans le journal
     // v7.3.0 — Verrouillage de l'édition des casiers (demandé par Usernet).
     // Une fois la cave décrite, les boutons Modifier / Déplacer / Supprimer
     // n'ont plus d'utilité quotidienne et exposent à une fausse manœuvre sur
@@ -1775,6 +1776,7 @@ class MillesimeCard extends HTMLElement {
     if (type === "history")   box.innerHTML = this._historyHTML();
     if (type === "drink")     box.innerHTML = this._drinkFormHTML(opts.wine);
     if (type === "release")   box.innerHTML = this._releaseFormHTML(opts);
+    if (type === "tastingedit") box.innerHTML = this._tastingEditHTML(opts.entry);
     if (type === "slotedit")  box.innerHTML = this._slotEditHTML(opts.wine, opts.slotIdx);
     if (type === "removepick") box.innerHTML = this._removePickHTML(opts.wine);
     if (type === "journal")   { if (opts.tab) this._journalTab = opts.tab; box.innerHTML = this._journalHTML(); }
@@ -1809,6 +1811,7 @@ class MillesimeCard extends HTMLElement {
     }
     if (type === "drink")     this._bindDrinkForm(box, opts.wine);
     if (type === "release")   this._bindReleaseForm(box, opts);
+    if (type === "tastingedit") this._bindTastingEdit(box, opts.entry);
     if (type === "journal")   this._bindJournal(box);
     if (type === "cellars")   this._bindCellars(box);
     if (type === "sommelier") this._bindSommelier(box);
@@ -3299,7 +3302,7 @@ class MillesimeCard extends HTMLElement {
       </div>
       <div class="mm-footer mm-footer-wrap">
         <div class="mm-footer-primary">
-          <button class="mm-btn mm-btn-drink" id="det-drink">🍷 J'ai bu</button>
+          <button class="mm-btn mm-btn-drink" id="det-drink">🍷 Boire</button>
           <button class="mm-btn mm-btn-release" id="det-release">🤝 Vendre / Offrir</button>
         </div>
         <div class="mm-footer-row">
@@ -3395,7 +3398,7 @@ class MillesimeCard extends HTMLElement {
         <div class="mm-notes mm-tasting" style="margin-bottom:12px">
           <strong>${esc(wine.name)}${wine.vintage ? " " + esc(wine.vintage) : ""}</strong><br>
           ${slots.length} bouteille${slots.length > 1 ? "s" : ""} en cave. Cochez celles à retirer — vous restez sur cet écran tant qu'il en reste.
-          <br><small>Pour la garder au journal de dégustation, utilisez plutôt « J'ai bu ».</small>
+          <br><small>Pour la garder au journal de dégustation, utilisez plutôt « Boire ».</small>
         </div>
         <div class="rp-toolbar">
           <button type="button" class="rp-toggle-btn" id="rp-toggle-all">Tout sélectionner</button>
@@ -3641,7 +3644,7 @@ class MillesimeCard extends HTMLElement {
           <select class="mm-input" id="drink-slot">
             ${wine.slots.map((s, i) => {
               const szt = this._slotSizeTxt(s, wine);
-              return `<option value="${i}">${esc(this._slotLabel(s))}${szt ? ` · ${esc(szt)}` : ""}</option>`;
+              return `<option value="${i}" data-rack-id="${esc(s.rack_id)}" data-slot="${s.slot}">${esc(this._slotLabel(s))}${szt ? ` · ${esc(szt)}` : ""}</option>`;
             }).join("")}
           </select>
         </div>` : `<input type="hidden" id="drink-slot" value="0">`}
@@ -3666,56 +3669,90 @@ class MillesimeCard extends HTMLElement {
         </div>
 
         <div class="mm-notes" style="border-left-color:${t.color}">
-          La bouteille sera retirée de la cave et conservée dans votre journal de dégustation.
+          La bouteille est retirée de la cave et ajoutée à votre journal. Pas encore goûtée ? Cliquez <strong>⏳ Noter plus tard</strong> pour ajouter note et commentaire après coup.
         </div>
       </div>
-      <div class="mm-footer">
-        <button class="mm-btn mm-btn-ghost" data-close>Annuler</button>
-        <button class="mm-btn mm-btn-drink" id="drink-submit">🍷 Valider la dégustation</button>
+      <div class="mm-footer mm-footer-wrap">
+        <div class="mm-footer-primary">
+          <button class="mm-btn mm-btn-later" id="drink-later">⏳ Noter plus tard</button>
+          <button class="mm-btn mm-btn-drink" id="drink-submit">🍷 Valider</button>
+        </div>
+        <div class="mm-footer-row">
+          <button class="mm-btn mm-btn-ghost" data-close>Annuler</button>
+        </div>
       </div>`;
   }
 
-  _bindDrinkForm(box, wine) {
-    // Sélecteur d'étoiles
-    const stars  = box.querySelectorAll(".mm-star");
-    const hidden = box.querySelector("#drink-rating");
-    const paint = (val) => stars.forEach((s) => {
-      s.textContent = parseInt(s.dataset.star) <= val ? "★" : "☆";
-      s.classList.toggle("mm-star--on", parseInt(s.dataset.star) <= val);
-    });
+  _bindStarPicker(box, starsId, hiddenId, initialVal = 0) {
+    const stars  = [...box.querySelectorAll(`#${starsId} .mm-star`)];
+    const hidden = box.querySelector(`#${hiddenId}`);
+    const paint = (val) => {
+      if (hidden) hidden.value = String(val);
+      stars.forEach((s) => {
+        const n = parseInt(s.dataset.star);
+        s.textContent = n <= val ? "★" : "☆";
+        s.classList.toggle("mm-star--on", n <= val);
+      });
+    };
     stars.forEach((s) => {
       s.addEventListener("click", () => {
         const v = parseInt(s.dataset.star);
-        hidden.value = v;
-        paint(v);
+        const cur = parseInt(hidden?.value || "0");
+        paint(v === cur ? 0 : v);
       });
     });
+    paint(initialVal);
+    return hidden;
+  }
 
-    box.querySelector("#drink-submit")?.addEventListener("click", async () => {
-      const btn     = box.querySelector("#drink-submit");
-      const slotIdx = parseInt(box.querySelector("#drink-slot")?.value) || 0;
-      const rating  = parseFloat(hidden.value) || 0;
-      const comment = box.querySelector("#drink-comment")?.value?.trim() || "";
-      const drunk   = box.querySelector("#drink-date")?.value || "";
-      btn.textContent = "⏳ Enregistrement...";
-      btn.disabled = true;
+  _bindDrinkForm(box, wine) {
+    const hidden    = this._bindStarPicker(box, "drink-stars", "drink-rating", 0);
+    const btnLater  = box.querySelector("#drink-later");
+    const btnSubmit = box.querySelector("#drink-submit");
+
+    const submitDrink = async (pending) => {
+      const slotIdx    = parseInt(box.querySelector("#drink-slot")?.value) || 0;
+      const pickedSlot = wine.slots?.[slotIdx] || null;
+      const rating     = parseFloat(hidden?.value) || 0;
+      const comment    = box.querySelector("#drink-comment")?.value?.trim() || "";
+      const drunk      = box.querySelector("#drink-date")?.value || "";
+      const payload    = {
+        wine_id:        wine.id,
+        slot_idx:       slotIdx,
+        rating,
+        comment,
+        drunk_date:     drunk,
+        pending_review: pending,
+      };
+      if (pickedSlot) {
+        payload.rack_id = pickedSlot.rack_id;
+        payload.slot = pickedSlot.slot;
+      }
+
+      if (btnLater)  btnLater.disabled  = true;
+      if (btnSubmit) btnSubmit.disabled = true;
+      const activeBtn = pending ? btnLater : btnSubmit;
+      if (activeBtn) activeBtn.textContent = "⏳ Enregistrement...";
       try {
-        await this._hass.callService(DOMAIN, "drink_bottle", {
-          wine_id:    wine.id,
-          slot_idx:   slotIdx,
-          rating,
-          comment,
-          drunk_date: drunk,
-        });
+        await this._hass.callService(DOMAIN, "drink_bottle", payload);
         this._closeModal();
+        await this._fetchData();
         setTimeout(() => this._fetchData(), 600);
-        this._showToast("success", "Dégustation enregistrée 🍷");
+        this._showToast(
+          "success",
+          pending
+            ? "Bouteille sortie — à noter plus tard dans le journal ⏳"
+            : "Dégustation enregistrée 🍷"
+        );
       } catch (err) {
-        btn.textContent = "🍷 Valider la dégustation";
-        btn.disabled = false;
+        if (btnLater)  { btnLater.disabled  = false; btnLater.textContent  = "⏳ Noter plus tard"; }
+        if (btnSubmit) { btnSubmit.disabled = false; btnSubmit.textContent = "🍷 Valider"; }
         this._showToast("error", "Erreur : " + (err.message || err));
       }
-    });
+    };
+
+    btnLater?.addEventListener("click", () => submitDrink(true));
+    btnSubmit?.addEventListener("click", () => submitDrink(false));
   }
 
   // ── Formulaire « 🤝 Vendre / Offrir » ──────────────────────────────────────
@@ -4031,7 +4068,7 @@ class MillesimeCard extends HTMLElement {
       <div style="text-align:center;padding:30px 0;color:var(--mm-muted,#555)">
         <div style="font-size:2.46em;margin-bottom:10px">🍷</div>
         <div>Aucune bouteille dégustée pour l'instant.</div>
-        <div style="font-size:0.85em;margin-top:6px">Cliquez « J'ai bu » sur une fiche.</div>
+        <div style="font-size:0.85em;margin-top:6px">Cliquez « Boire » sur une fiche.</div>
       </div>` : `
       <div class="hist-summary">
         <div class="hist-stat">
@@ -4061,10 +4098,13 @@ class MillesimeCard extends HTMLElement {
                 <div class="journal-sub">${[e.producer, e.appellation].filter(Boolean).map(esc).join(" · ")}</div>
                 ${e.my_comment ? `<div class="journal-comment">« ${esc(e.my_comment)} »</div>` : ""}
               </div>
-              <button class="journal-del" data-del-tasting="${esc(e.id)}" title="Supprimer">✕</button>
+              <button type="button" class="journal-edit-btn ${isPending ? "journal-edit-btn--pending" : ""}" data-edit-tasting="${esc(e.id)}" title="${isPending ? "Noter cette dégustation" : "Modifier"}">${isPending ? "✏️ Noter" : "✏️"}</button>
+              <button type="button" class="journal-del" data-del-tasting="${esc(e.id)}" title="Supprimer">✕</button>
             </div>
             <div class="journal-meta">
-              <span class="journal-stars" style="color:${t.color}">${stars}</span>
+              ${isPending && r === 0
+                ? `<span class="journal-badge journal-badge--pending">⏳ À noter</span>`
+                : `<span class="journal-stars" style="color:${t.color}">${stars}</span>`}
               <span class="journal-date">📅 ${esc(e.drunk_date || "?")}</span>
               ${e.price ? `<span class="journal-price">${esc(String(e.price))}€</span>` : ""}
             </div>
@@ -4191,6 +4231,85 @@ class MillesimeCard extends HTMLElement {
         }
       })
     );
+  }
+
+  // ── Édition / finalisation d'une entrée du journal de dégustation ───────────
+
+  _tastingEditHTML(entry) {
+    if (!entry) return `<div class="mm-body"><p>Entrée introuvable.</p></div>`;
+    const t = WINE_TYPES[entry.type] || WINE_TYPES.red;
+    const today = new Date().toISOString().slice(0, 10);
+    const meta = [entry.producer, entry.appellation, entry.size && entry.size !== "75cl" ? entry.size : "", entry.price ? `${entry.price} €` : ""].filter(Boolean);
+    return `
+      <div class="mm-header" style="background:linear-gradient(135deg,${t.color}18,transparent)">
+        <span class="mm-title">${entry.pending_review ? "✏️ Noter la dégustation" : "✏️ Modifier la dégustation"}</span>
+        <button class="mm-close" data-close>✕</button>
+      </div>
+      <div class="mm-body">
+        <div class="mm-detail-hero" style="margin-bottom:14px">
+          <div class="mm-detail-name">${esc(entry.name)}${entry.vintage ? " " + esc(entry.vintage) : ""}</div>
+          <div class="mm-detail-sub">${meta.map((x) => esc(String(x))).join(" · ")}</div>
+        </div>
+
+        <div class="mm-field">
+          <label class="mm-label">Ma note</label>
+          <div class="mm-stars" id="tedit-stars">
+            ${[1,2,3,4,5].map((n) => `<span class="mm-star" data-star="${n}">☆</span>`).join("")}
+          </div>
+          <input type="hidden" id="tedit-rating" value="${Math.round(parseFloat(entry.my_rating) || 0)}">
+        </div>
+
+        <div class="mm-field">
+          <label class="mm-label">Date de dégustation</label>
+          <input class="mm-input" id="tedit-date" type="date" value="${esc(entry.drunk_date || today)}">
+        </div>
+
+        <div class="mm-field">
+          <label class="mm-label">Commentaire de dégustation</label>
+          <textarea class="mm-input mm-textarea" id="tedit-comment"
+            placeholder="Vos impressions : arômes, accord, contexte...">${esc(entry.my_comment || "")}</textarea>
+        </div>
+      </div>
+      <div class="mm-footer">
+        <button class="mm-btn mm-btn-ghost" id="tedit-back">← Journal</button>
+        <button class="mm-btn mm-btn-drink" id="tedit-submit">💾 Enregistrer</button>
+      </div>`;
+  }
+
+  _bindTastingEdit(box, entry) {
+    if (!entry) return;
+    const initRating = Math.round(parseFloat(entry.my_rating) || 0);
+    const hidden = this._bindStarPicker(box, "tedit-stars", "tedit-rating", initRating);
+
+    box.querySelector("#tedit-back")?.addEventListener("click", () => {
+      this._openModal("journal", { tab: "tasting" });
+    });
+
+    box.querySelector("#tedit-submit")?.addEventListener("click", async () => {
+      const btn = box.querySelector("#tedit-submit");
+      const rating = parseFloat(hidden?.value) || 0;
+      const comment = box.querySelector("#tedit-comment")?.value?.trim() || "";
+      const drunkDate = box.querySelector("#tedit-date")?.value || "";
+      btn.textContent = "⏳ Enregistrement...";
+      btn.disabled = true;
+      try {
+        await this._hass.callService(DOMAIN, "update_tasting", {
+          tasting_id: entry.id,
+          rating,
+          comment,
+          drunk_date: drunkDate,
+          pending_review: false,
+        });
+        await this._fetchData();
+        setTimeout(() => this._fetchData(), 500);
+        this._showToast("success", "Dégustation mise à jour ✓");
+        this._openModal("journal", { tab: "tasting" });
+      } catch (err) {
+        btn.textContent = "💾 Enregistrer";
+        btn.disabled = false;
+        this._showToast("error", "Erreur : " + (err.message || err));
+      }
+    });
   }
 
   // ── Recherche par nom dans toute la cave ─────────────────────────────────────
@@ -5548,6 +5667,7 @@ class MillesimeCard extends HTMLElement {
     const total  = wines.reduce((s, w) => s + (w.slots?.length || 0), 0);
     const value  = wines.reduce((s, w) => s + (w.price || 0) * (w.slots?.length || 0), 0);
     const nRack = data.cellar?.racks?.length || 0;
+    const pendingTastings = (data.tasting_log || []).filter((e) => e.pending_review).length;
     // v7.1.0 : rangée d'actions refondue — « À ouvrir » remonte de la rangée
     // capteurs (rouge, icône personnalisable), Sommelier au centre (rouge,
     // icône personnalisable), « + Casier »/« + Vin » fusionnés en « ➕ Ajouter »
@@ -5598,7 +5718,7 @@ class MillesimeCard extends HTMLElement {
             ${openBtn}
             ${somBtn}
             ${addBtn}
-            <button class="btn-icon btn-journal-top" id="btn-journal" title="Journal de dégustation">📓</button>
+            <button class="btn-icon btn-journal-top" id="btn-journal" title="${pendingTastings > 0 ? `Journal (${pendingTastings} bouteille${pendingTastings > 1 ? "s" : ""} à noter)` : "Journal (dégustations, ventes, cadeaux)"}">📓${pendingTastings > 0 ? `<span class="journal-pending-dot">${pendingTastings}</span>` : ""}</button>
           </div>
         </div>
       </div>
@@ -9223,6 +9343,13 @@ const CARD_CSS = `<style>
 .header-actions { display:grid; grid-template-columns:1fr 1fr 1fr 40px; gap:5px; align-items:stretch; grid-auto-rows:var(--hdrh); }
 .header-stats > *, .header-actions > * { height:var(--hdrh); box-sizing:border-box; }
 .btn-options-top, .btn-journal-top { width:40px; display:flex; align-items:center; justify-content:center; font-size:clamp(1.0em,2cqi,1.25em); }
+.btn-journal-top { position:relative; }
+.journal-pending-dot {
+  position:absolute; top:2px; right:2px; min-width:14px; height:14px; padding:0 3px;
+  border-radius:999px; background:#F0C850; color:#181209;
+  font-size:9.5px; font-weight:800; line-height:14px; text-align:center;
+  box-shadow:0 1px 3px rgba(0,0,0,0.6); pointer-events:none;
+}
 .stat { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:5px 6px; background:var(--bg-2); border-radius:8px; border:1px solid var(--border); }
 .stat-value { font-size:clamp(1.05em,2.1cqi,1.5em); font-weight:700; color:var(--cream); font-family:var(--font-serif); line-height:1; }
 .stat-label { font-size:clamp(0.54em,0.95cqi,0.66em); color:var(--muted); text-transform:uppercase; letter-spacing:1px; margin-top:2px; }
@@ -10192,10 +10319,17 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-footer-row { display:flex; gap:6px; width:100%; }
 .mm-footer-row .mm-btn { flex:1; min-width:0; font-size:0.85em; padding:8px 6px; }
 .mm-btn-drink {
-  width:100%; background:linear-gradient(135deg,#7B1D2E,#A02838); color:#F4D5D5;
-  border:1px solid #C0394A; font-size:1em; padding:11px;
+  background:linear-gradient(135deg,#7B1D2E,#A02838); color:#F4D5D5;
+  border:1px solid #C0394A; font-size:0.95em; padding:9px 16px;
 }
 .mm-btn-drink:hover { background:linear-gradient(135deg,#8B2030,#B83042); transform:translateY(-1px); }
+.mm-btn-drink:disabled { opacity:0.5; cursor:not-allowed; transform:none; }
+.mm-btn-later {
+  background:var(--mm-bg3,#26211e); color:#F0C850;
+  border:1px solid rgba(201,168,76,0.55); font-weight:600;
+}
+.mm-btn-later:hover:not(:disabled) { border-color:#F0C850; background:rgba(201,168,76,0.16); transform:translateY(-1px); }
+.mm-btn-later:disabled { opacity:0.45; cursor:not-allowed; transform:none; }
 .mm-btn-release {
   background:linear-gradient(135deg,#8F6B20,#C9982B); color:#181209;
   border:1px solid #D8B25C; font-weight:700;
@@ -10228,6 +10362,28 @@ select.mm-pick:focus { border-color:var(--mm-red); }
   background:var(--mm-bg2); border:1px solid var(--mm-border); border-radius:10px;
   padding:10px 12px;
 }
+.journal-row--editable { cursor:pointer; transition:border-color 0.14s, background 0.14s; }
+.journal-row--editable:hover { border-color:rgba(201,168,76,0.55); }
+.journal-row--pending { border-left:3px solid #C9A84C; }
+.journal-filter-bar { display:flex; gap:6px; margin-bottom:9px; flex-wrap:wrap; }
+.journal-filter-pill {
+  border:1px solid var(--mm-border); border-radius:999px; padding:4px 11px;
+  background:var(--mm-bg2); color:var(--mm-muted); font-size:0.78em; font-weight:600;
+  cursor:pointer; transition:all 0.13s;
+}
+.journal-filter-pill:hover { color:var(--mm-text); border-color:rgba(201,168,76,0.5); }
+.journal-filter-pill.active { background:rgba(201,168,76,0.2); border-color:#C9A84C; color:#F0C850; }
+.journal-edit-btn {
+  background:none; border:1px solid transparent; border-radius:7px; color:var(--mm-muted);
+  cursor:pointer; font-size:0.86em; padding:2px 6px; flex-shrink:0; transition:all 0.14s;
+}
+.journal-edit-btn:hover { color:var(--mm-text); border-color:var(--mm-border); background:var(--mm-bg0); }
+.journal-edit-btn--pending {
+  color:#F0C850; background:rgba(201,168,76,0.14); border-color:rgba(201,168,76,0.45);
+  font-size:0.76em; font-weight:700; padding:3px 8px;
+}
+.journal-edit-btn--pending:hover { background:rgba(201,168,76,0.26); border-color:#F0C850; color:#F0C850; }
+.journal-badge--pending { background:rgba(201,168,76,0.18); color:#F0C850; border:1px solid rgba(201,168,76,0.45); }
 .journal-main { display:flex; align-items:flex-start; gap:9px; }
 .journal-dot { width:10px; height:10px; border-radius:50%; flex-shrink:0; margin-top:5px; }
 .journal-name { font-size:1em; color:var(--mm-text); font-weight:600; }
