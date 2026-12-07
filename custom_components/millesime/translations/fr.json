@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Millésime — Cave à vin",
+        "description": "Bienvenue ! Configurez votre cave à vin.",
+        "data": {
+          "cellar_name": "Nom de la cave",
+          "gemini_api_key": "Clé API Gemini (facultative)"
+        },
+        "data_description": {
+          "cellar_name": "Le nom affiché sur la carte et sur les capteurs, par exemple « Ma cave à la maison ».",
+          "gemini_api_key": "Clé gratuite sur aistudio.google.com (compte Google requis) : cliquez sur Create API Key, puis collez-la ici. Laissez vide pour utiliser Open Food Facts à la place (150 000+ vins, sans notes de dégustation)."
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "Cela ne ressemble pas à une clé API Gemini : une clé ne contient aucun espace et compte au moins 20 caractères. Laissez le champ vide pour utiliser Open Food Facts."
+    },
+    "abort": {
+      "already_configured": "Millésime est déjà configuré."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Modifier la clé Gemini",
+        "description": "Mettez à jour votre clé API Gemini.",
+        "data": {
+          "gemini_api_key": "Clé API Gemini"
+        },
+        "data_description": {
+          "gemini_api_key": "Nouvelle clé sur aistudio.google.com. Laissez vide pour revenir à Open Food Facts."
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "Cela ne ressemble pas à une clé API Gemini : une clé ne contient aucun espace et compte au moins 20 caractères. Laissez le champ vide pour utiliser Open Food Facts."
+    }
+  }
+}

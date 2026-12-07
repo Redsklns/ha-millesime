@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Millésime — Wine Cellar",
+        "description": "Set up your wine cellar.",
+        "data": {
+          "cellar_name": "Cellar name",
+          "gemini_api_key": "Gemini API key (optional)"
+        },
+        "data_description": {
+          "cellar_name": "The name shown on the card and on the sensors, for example \"Home cellar\".",
+          "gemini_api_key": "Free key from aistudio.google.com (a Google account is required): click Create API Key, then paste it here. Leave empty to use Open Food Facts instead (150,000+ wines, without tasting notes)."
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "This does not look like a Gemini API key: a key contains no spaces and is at least 20 characters long. Leave the field empty to use Open Food Facts."
+    },
+    "abort": {
+      "already_configured": "Millésime is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Change the Gemini key",
+        "description": "Update your Gemini API key.",
+        "data": {
+          "gemini_api_key": "Gemini API key"
+        },
+        "data_description": {
+          "gemini_api_key": "New key from aistudio.google.com. Leave empty to go back to Open Food Facts."
+        }
+      }
+    },
+    "error": {
+      "invalid_key": "This does not look like a Gemini API key: a key contains no spaces and is at least 20 characters long. Leave the field empty to use Open Food Facts."
+    }
+  }
+}
