@@ -129,6 +129,12 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.3.1] — 2026-12
+Correctif d'affichage sur les casiers tête-bêche.
+
+- 🐛 **Alternance tête-bêche décalée d'une clayette à l'autre** (signalé par uchi317, issue #14) — sur un casier rangé goulot-cul-goulot, la clayette du dessous s'affichait cul-goulot-cul, alors que toutes les étagères sont rangées de la même façon. L'alternance se calculait sur le numéro global de l'emplacement : avec un nombre de colonnes **impair**, la parité basculait au passage à la clayette suivante. Elle repart maintenant de zéro à chaque clayette, dans les trois vues.
+  Les casiers à nombre de colonnes **pair** sont inchangés : le calcul y donnait déjà le même résultat. Le damier (tête-bêche alterné et quinconce) continue d'alterner d'une clayette à l'autre, c'est son principe.
+
 ### [7.3.0] — 2026-12
 Sortie groupée de bouteilles, journal des ventes et cadeaux, transfert de casier entre caves, et verrouillage de l'édition.
 
