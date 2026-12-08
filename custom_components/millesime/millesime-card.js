@@ -4055,6 +4055,9 @@ class MillesimeCard extends HTMLElement {
     const totalSpent = tastings.reduce((s, e) => s + (parseFloat(e.price) || 0), 0);
     const rated = tastings.filter((e) => (e.my_rating || 0) > 0);
     const avg = rated.length ? (rated.reduce((s, e) => s + e.my_rating, 0) / rated.length) : 0;
+    const pendingList = tastings.filter((e) => e.pending_review === true);
+    if (pendingList.length === 0) this._journalPendingOnly = false;
+    const shownTastings = this._journalPendingOnly ? pendingList : tastings;
 
     const soldCount = exits.filter((e) => e.reason === "sell").reduce((s, e) => s + (Number(e.total_bottles) || 0), 0);
     const giftCount = exits.filter((e) => e.reason === "gift").reduce((s, e) => s + (Number(e.total_bottles) || 0), 0);
@@ -4084,13 +4087,19 @@ class MillesimeCard extends HTMLElement {
           <span class="hist-lbl">Total</span>
         </div>
       </div>
+      ${pendingList.length > 0 ? `
+      <div class="journal-filter-bar">
+        <button type="button" class="journal-filter-pill ${!this._journalPendingOnly ? "active" : ""}" data-jpending="0">Toutes (${tastings.length})</button>
+        <button type="button" class="journal-filter-pill ${this._journalPendingOnly ? "active" : ""}" data-jpending="1">⏳ À noter (${pendingList.length})</button>
+      </div>` : ""}
       <div class="journal-list">
-        ${tastings.map((e) => {
+        ${shownTastings.map((e) => {
           const t = WINE_TYPES[e.type] || WINE_TYPES.red;
           const r = parseFloat(e.my_rating) || 0;
           const stars = r > 0 ? "★".repeat(Math.round(r)) + "☆".repeat(5 - Math.round(r)) : "—";
+          const isPending = e.pending_review === true;
           return `
-          <div class="journal-row">
+          <div class="journal-row journal-row--editable ${isPending ? "journal-row--pending" : ""}" data-edit-tasting="${esc(e.id)}" title="Cliquer pour noter ou modifier">
             <div class="journal-main">
               <span class="journal-dot" style="background:${t.color}"></span>
               <div style="flex:1;min-width:0">
@@ -4203,6 +4212,20 @@ class MillesimeCard extends HTMLElement {
         refreshJournal();
       })
     );
+    box.querySelectorAll("[data-jpending]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        this._journalPendingOnly = btn.dataset.jpending === "1";
+        refreshJournal();
+      })
+    );
+    box.querySelectorAll("[data-edit-tasting]").forEach((el) =>
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (ev.target?.closest?.("[data-del-tasting]")) return;
+        const entry = (this._data?.tasting_log || []).find((x) => x.id === el.dataset.editTasting);
+        if (entry) this._openModal("tastingedit", { entry });
+      })
+    );
     box.querySelectorAll("[data-del-tasting]").forEach((btn) =>
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
@@ -4242,7 +4265,7 @@ class MillesimeCard extends HTMLElement {
     const meta = [entry.producer, entry.appellation, entry.size && entry.size !== "75cl" ? entry.size : "", entry.price ? `${entry.price} €` : ""].filter(Boolean);
     return `
       <div class="mm-header" style="background:linear-gradient(135deg,${t.color}18,transparent)">
-        <span class="mm-title">${entry.pending_review ? "✏️ Noter la dégustation" : "✏️ Modifier la dégustation"}</span>
+        <span class="mm-title">${entry.pending_review === true ? "✏️ Noter la dégustation" : "✏️ Modifier la dégustation"}</span>
         <button class="mm-close" data-close>✕</button>
       </div>
       <div class="mm-body">
@@ -5667,7 +5690,7 @@ class MillesimeCard extends HTMLElement {
     const total  = wines.reduce((s, w) => s + (w.slots?.length || 0), 0);
     const value  = wines.reduce((s, w) => s + (w.price || 0) * (w.slots?.length || 0), 0);
     const nRack = data.cellar?.racks?.length || 0;
-    const pendingTastings = (data.tasting_log || []).filter((e) => e.pending_review).length;
+    const pendingTastings = (data.tasting_log || []).filter((e) => e.pending_review === true).length;
     // v7.1.0 : rangée d'actions refondue — « À ouvrir » remonte de la rangée
     // capteurs (rouge, icône personnalisable), Sommelier au centre (rouge,
     // icône personnalisable), « + Casier »/« + Vin » fusionnés en « ➕ Ajouter »
