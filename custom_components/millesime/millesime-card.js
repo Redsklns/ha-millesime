@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.3.1";
+const MILLESIME_CARD_VERSION = "7.3.2";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -3020,7 +3020,7 @@ class MillesimeCard extends HTMLElement {
       ? `${selArr.length} emplacement${selArr.length > 1 ? "s" : ""} sélectionné${selArr.length > 1 ? "s" : ""} : <strong>${selArr.map(fmtSlot).join(", ")}</strong>`
       : `Emplacement sélectionné : <strong>${fmtSlot(selArr[0])}</strong>`;
     picker.innerHTML = `
-      <div class="sp-grid" style="grid-template-columns:repeat(${cols},1fr)">${dots}</div>
+      <div class="sp-grid" style="grid-template-columns:repeat(${cols},minmax(0,var(--sp-track,1fr)))">${dots}</div>
       <div class="sp-label">${label}</div>`;
 
     picker.querySelectorAll(".sp-free").forEach(dot => {
@@ -10148,7 +10148,13 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .sp-grid {
   display:grid; gap:5px;
   margin-bottom:6px;
+  justify-content:start;
 }
+/* v7.3.2 — Les fenêtres s'élargissant sur grand écran (PR #18), des pastilles
+   en 1fr devenaient démesurées : ~180 px de diamètre sur une fenêtre de 960 px.
+   On plafonne la PISTE de la grille, ce qui respecte le nombre de colonnes du
+   casier. Sans cette variable, la valeur reste 1fr : le mobile est inchangé. */
+@media (min-width: 800px) { .sp-grid { --sp-track:4.75rem; } }
 .sp-dot {
   aspect-ratio:1; border-radius:50%;
   background:var(--sp-c, var(--mm-bg3, #2a2a2a));
@@ -10168,6 +10174,27 @@ select.mm-pick:focus { border-color:var(--mm-red); }
   cursor:not-allowed;
 }
 .sp-label { font-size:0.77em; color:var(--mm-muted); }
+
+/* v7.3.2 — Le bouton « Identifier avec mes infos » (ajouté en 7.1.9) et son
+   texte d'aide n'ont JAMAIS eu de règle CSS : le bouton s'affichait en contrôle
+   natif du navigateur (fond gris clair, texte noir) au milieu d'une fenêtre
+   sombre, et l'aide en texte brut. Mis au niveau des autres boutons de l'appli. */
+.mm-btn-identify {
+  display:inline-flex; align-items:center; gap:6px;
+  margin-top:8px; padding:9px 14px;
+  background:var(--mm-bg3); color:var(--mm-text);
+  border:1px solid var(--mm-border); border-radius:8px;
+  font-family:var(--font-sans); font-size:0.92em; font-weight:600;
+  cursor:pointer; transition:all 0.15s;
+}
+.mm-btn-identify:hover:not(:disabled) {
+  background:var(--mm-bg2); border-color:var(--mm-accent);
+  transform:translateY(-1px);
+}
+.mm-btn-identify:disabled { opacity:0.5; cursor:not-allowed; transform:none; }
+.mm-idhint {
+  margin-top:6px; font-size:0.84em; line-height:1.45; color:var(--mm-muted);
+}
 
 /* Badges d'emplacement (fiche détail + recherche) */
 .mm-slot-badges {
