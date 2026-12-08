@@ -2298,8 +2298,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def svc_drink_bottle(call: ServiceCall) -> None:
         """Marque une bouteille comme bue : retire un emplacement, archive au journal.
 
-        wine_id (ou bottle_id) identifie le vin ; (rack_id, slot) ou slot_idx l'emplacement bu.
-        pending_review=True conserve la bouteille « à noter » dans le journal de dégustation.
+        wine_id (ou bottle_id) identifie le vin ; slot_idx l'emplacement bu (défaut 0).
         Si c'était le dernier emplacement, le vin est supprimé de la cave.
         """
         d = _get()
@@ -2307,41 +2306,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         src = next((w for w in d["wines"] if w["id"] == wine_id), None)
         if not src:
             return
-        slots = src.get("slots", [])
-        slot_idx = None
-        rack_id = call.data.get("rack_id")
-        raw_slot = call.data.get("slot")
-        if rack_id is not None and raw_slot is not None:
-            try:
-                slot_num = int(raw_slot)
-            except (TypeError, ValueError):
-                slot_num = None
-            if slot_num is not None:
-                for i, sl in enumerate(slots):
-                    try:
-                        sl_num = int(sl.get("slot", -1))
-                    except (TypeError, ValueError):
-                        sl_num = -1
-                    if sl.get("rack_id") == rack_id and sl_num == slot_num:
-                        slot_idx = i
-                        break
-        if slot_idx is None:
-            slot_idx = int(call.data.get("slot_idx", 0))
-        if slot_idx < 0 or slot_idx >= len(slots):
+        slot_idx = int(call.data.get("slot_idx", 0))
+        if slot_idx >= len(src.get("slots", [])):
             raise HomeAssistantError(f"Index d'emplacement {slot_idx} invalide pour ce vin.")
         rating = call.data.get("rating", 0)
         try:
             rating = round(float(str(rating).replace(",", ".")), 1)
         except (TypeError, ValueError):
             rating = 0
-        rating = max(0.0, min(5.0, float(rating)))
         comment  = str(call.data.get("comment", "") or "")
         drunk_on = call.data.get("drunk_date") or datetime.now().strftime("%Y-%m-%d")
-        pending_review = bool(call.data.get("pending_review", False))
 
-        drunk_slot = slots[slot_idx]
+        drunk_slot = src["slots"][slot_idx]
         log = d.setdefault("tasting_log", [])
-        entry_rec = {
+        log.append({
             "id":            _uid(),
             "name":          src.get("name", ""),
             "size":          drunk_slot.get("size") or src.get("size", ""),
@@ -2362,10 +2340,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "drunk_date":    drunk_on,
             "my_rating":     rating,
             "my_comment":    comment,
-        }
-        if pending_review:
-            entry_rec["pending_review"] = True
-        log.append(entry_rec)
+        })
         # Garder les 1000 dernières dégustations
         d["tasting_log"] = log[-1000:]
         # Retirer l'emplacement bu ; supprimer le vin si c'était le dernier
@@ -2706,39 +2681,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         d["tasting_log"] = [t for t in log if t.get("id") != tid]
         await _persist(d)
 
-    async def svc_update_tasting(call: ServiceCall) -> None:
-        """Met à jour la note, le commentaire ou la date d'une entrée du journal de dégustation."""
-        d = _get()
-        tid = call.data["tasting_id"]
-        log = d.get("tasting_log", [])
-        target = next((t for t in log if t.get("id") == tid), None)
-        if target is None:
-            raise HomeAssistantError(f"Dégustation introuvable : {tid}")
-        if "rating" in call.data:
-            raw_r = call.data["rating"]
-            if raw_r in (None, ""):
-                target["my_rating"] = 0
-            else:
-                try:
-                    val = round(float(str(raw_r).replace(",", ".")), 1)
-                except (TypeError, ValueError):
-                    val = 0
-                target["my_rating"] = max(0.0, min(5.0, float(val)))
-        if "comment" in call.data:
-            target["my_comment"] = str(call.data["comment"] or "").strip()[:1000]
-        if "drunk_date" in call.data:
-            dt = str(call.data["drunk_date"] or "").strip()
-            if dt:
-                target["drunk_date"] = dt
-        if "pending_review" in call.data:
-            if bool(call.data["pending_review"]):
-                target["pending_review"] = True
-            else:
-                target.pop("pending_review", None)
-        else:
-            target.pop("pending_review", None)
-        await _persist(d)
-
     async def svc_delete_exit(call: ServiceCall) -> None:
         """Supprime une entrée du journal des ventes et cadeaux."""
         d = _get()
@@ -2763,7 +2705,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, "remove_cellar",     svc_remove_cellar)
     hass.services.async_register(DOMAIN, "value_snapshot",    svc_value_snapshot)
     hass.services.async_register(DOMAIN, "drink_bottle",      svc_drink_bottle)
-    hass.services.async_register(DOMAIN, "update_tasting",    svc_update_tasting)
     hass.services.async_register(DOMAIN, "delete_tasting",    svc_delete_tasting)
     hass.services.async_register(DOMAIN, "release_bottles",   svc_release_bottles)
     hass.services.async_register(DOMAIN, "delete_exit",       svc_delete_exit)
