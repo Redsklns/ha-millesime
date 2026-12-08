@@ -129,6 +129,14 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.3.2] — 2026-12
+Lisibilité sur grand écran, et deux éléments jamais habillés.
+
+- ✨ **Les fenêtres profitent enfin des grands écrans** (contribution [@Pulpyyyy](https://github.com/Pulpyyyy)) — elles restaient figées à 520 px quelle que soit la taille de l'écran. Elles s'adaptent désormais au-delà de 800 px de large, et la liste des bouteilles s'étale franchement. Le mobile est strictement inchangé.
+- 🐛 **Boutons et champs plus petits que le texte autour** (contribution [@Pulpyyyy](https://github.com/Pulpyyyy)) — les contrôles de formulaire n'héritent pas de la police par défaut : ils s'affichaient à la taille système (13 px) au milieu d'un texte à 21 px. Mesuré et corrigé.
+- 🐛 **Le bouton « Identifier avec mes infos » n'avait aucun style** — introduit en 7.1.9, sa classe CSS n'a jamais existé. Il s'affichait donc en bouton natif du navigateur, fond gris clair et texte noir, au milieu d'une fenêtre sombre. Son texte d'aide était dans le même cas.
+- 🐛 **Pastilles d'emplacement démesurées** — avec l'élargissement des fenêtres, les cercles de sélection atteignaient 180 px de diamètre. Leur taille est maintenant plafonnée, en respectant le nombre de colonnes du casier.
+
 ### [7.3.1] — 2026-12
 Correctif d'affichage sur les casiers tête-bêche.
 
