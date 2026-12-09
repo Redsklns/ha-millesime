@@ -113,7 +113,7 @@ Sans clé, Millésime fonctionne avec Open Food Facts (recherche par nom et code
 
 ## 🛠️ Services disponibles
 
-Gestion des vins (`add_wine`, `update_wine`, `remove_wine`), des emplacements (`add_slot`, `update_slot`, `move_slot`, `remove_slot`), des casiers (`add_rack`, `update_rack`, `remove_rack` — avec `levels` pour la superposition et `cellar_id` pour la cave cible), des caves (`add_cellar`, `remove_cellar`, `rename_cellar`), dégustation (`drink_bottle`, `delete_tasting`), maintenance (`refresh_wines`, `value_snapshot`) et import (`import_vinotag`, avec `cellar_id` optionnel).
+Gestion des vins (`add_wine`, `update_wine`, `remove_wine`), des emplacements (`add_slot`, `update_slot`, `move_slot`, `remove_slot`), des casiers (`add_rack`, `update_rack`, `remove_rack` — avec `levels` pour la superposition et `cellar_id` pour la cave cible), des caves (`add_cellar`, `remove_cellar`, `rename_cellar`), dégustation (`drink_bottle`, `update_tasting`, `delete_tasting`), maintenance (`refresh_wines`, `value_snapshot`) et import (`import_vinotag`, avec `cellar_id` optionnel).
 
 > Les anciens services (`add_bottle`, `add_floor`…) restent acceptés comme alias pour la compatibilité des automatisations existantes.
 
@@ -128,6 +128,15 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 ## 📝 Changelog
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
+
+### [7.4.0] — 2026-12
+Sortir une bouteille maintenant, la noter plus tard.
+
+- ✨ **« ⏳ Noter plus tard »** (contribution [@gsabbe](https://github.com/gsabbe)) — une bouteille se sort souvent avant d'être goûtée, et il fallait pourtant inventer une note sur-le-champ ou renoncer au journal. Le formulaire « J'ai bu » gagne un second bouton : la bouteille quitte la cave immédiatement, note et commentaire attendent. Le bouton 📓 porte alors une pastille avec le nombre de bouteilles en attente, et le journal propose un filtre « ⏳ À noter »
+- ✨ **Les dégustations deviennent modifiables** (contribution [@gsabbe](https://github.com/gsabbe)) — une note saisie trop vite ou une date erronée restaient définitives : seule la suppression de l'entrée permettait de corriger. Chaque ligne du journal s'ouvre désormais en édition (note, commentaire, date). Noter une bouteille en attente la sort automatiquement de la file
+- ✨ **Bouton « 🍷 Boire » sur la fiche du vin** (contribution [@gsabbe](https://github.com/gsabbe)) — le geste de tous les jours n'avait pas de bouton dédié sur la fiche, et « 🗑 Retirer » effaçait la bouteille sans la garder au journal, sans rien signaler. « Boire » est maintenant là, et « Retirer » renvoie explicitement vers lui
+
+  Côté services : nouveau `millesime.update_tasting`, et `millesime.drink_bottle` accepte `pending_review`, `rack_id` / `slot` pour viser un emplacement précis, et `wine_id` en alias de `bottle_id`. Les automatisations existantes sont inchangées.
 
 ### [7.3.2] — 2026-12
 Lisibilité sur grand écran, et deux éléments jamais habillés.
