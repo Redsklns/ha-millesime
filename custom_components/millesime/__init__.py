@@ -17,6 +17,7 @@ import base64
 import csv
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -37,7 +38,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "7.4.0"
+VERSION   = "7.5.0"
 _SAVE_LOCK = threading.Lock()
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
@@ -178,6 +179,9 @@ DEFAULT_DATA: dict = {
     "wines": [],
     "tasting_log": [],
     "exit_log": [],
+    # v7.5.0 : coordonnées géocodées par Gemini, partagées par tous les vins
+    # qui tombent sur la même clé (un château, une appellation, une région).
+    "geo_library": {},
 }
 
 
@@ -953,6 +957,144 @@ async def _gemini_json(
         return None, usage, ERR_PARSE_ERROR
 
 
+# ── Géolocalisation : la bibliothèque de coordonnées (v7.5.0) ────────────────
+# Toute l'application repose sur la clé Gemini : c'est donc lui qui fournit les
+# coordonnées. Mais on ne géocode PAS un vin à la fois — ce serait un appel par
+# bouteille, répété à chaque nouvelle. On géocode des CLÉS (un château, une
+# appellation, une région, un pays), on les range dans une bibliothèque locale,
+# et tous les vins qui partagent une clé la réutilisent sans rien recoûter.
+# Trente Pauillac dans la cave = une seule entrée d'appellation.
+
+_GEO_SYSTEM = """\
+Tu es un géographe spécialiste du vignoble mondial.
+Retourne UNIQUEMENT un tableau JSON valide [], sans markdown ni backticks.
+Pour chaque entrée reçue, renvoie un objet :
+  {"key": "<la clé reçue, copiée à l'identique>", "lat": <décimal>, "lon": <décimal>}
+Règles :
+- lat et lon en degrés décimaux WGS84, point décimal, 4 décimales maximum
+- "estate"      : les coordonnées du domaine ou du château lui-même
+- "appellation" : le centre de la zone d'appellation
+- "region"      : le centre de la région viticole
+- "country"     : le centre du pays
+- Si tu n'es pas raisonnablement sûr d'une entrée, OMETS-LA du tableau.
+  Une entrée absente vaut infiniment mieux qu'une coordonnée inventée : elle
+  sera affichée sur une carte, où une erreur de département se voit tout de suite.
+- Ne renvoie jamais 0,0.\
+"""
+
+_GEO_BATCH = 25            # clés par appel Gemini
+_GEO_MAX_DRIFT_KM = 900.0  # écart maximal toléré avec le point du pays
+
+
+def _geo_norm(value) -> str:
+    return _normalize(str(value or "")).strip()
+
+
+def _geo_key(kind: str, *parts) -> str:
+    """Clé stable d'une entrée. La première partie est obligatoire : sans
+    appellation, pas de clé d'appellation — on retombera sur la région."""
+    vals = [_geo_norm(p) for p in parts]
+    if not vals or not vals[0]:
+        return ""
+    return kind + "|" + "|".join(v for v in vals if v)
+
+
+def _geo_candidates(w: dict) -> list[tuple[str, str]]:
+    """Clés possibles pour un vin, de la plus précise à la plus grossière,
+    avec le libellé lisible envoyé à Gemini."""
+    prod = (w.get("producer") or "").strip()
+    app  = (w.get("appellation") or "").strip()
+    reg  = (w.get("region") or "").strip()
+    cty  = (w.get("country") or "").strip()
+    out: list[tuple[str, str]] = []
+    k = _geo_key("estate", prod, app or reg, cty)
+    if k:
+        out.append((k, "estate : " + ", ".join(filter(None, [prod, app or reg, cty]))))
+    k = _geo_key("appellation", app, cty)
+    if k:
+        out.append((k, "appellation : " + ", ".join(filter(None, [app, cty]))))
+    k = _geo_key("region", reg, cty)
+    if k:
+        out.append((k, "region : " + ", ".join(filter(None, [reg, cty]))))
+    k = _geo_key("country", cty)
+    if k:
+        out.append((k, "country : " + cty))
+    return out
+
+
+def _geo_resolve(lib: dict, w: dict) -> dict | None:
+    """Position d'un vin : le château s'il est connu, sinon l'appellation, sinon
+    la région, sinon le pays. `precision` dit lequel a servi — la carte s'en sert
+    pour distinguer une punaise pleine d'un halo diffus."""
+    for key, _label in _geo_candidates(w):
+        hit = (lib or {}).get(key)
+        if isinstance(hit, dict) and isinstance(hit.get("lat"), (int, float)) \
+                and isinstance(hit.get("lon"), (int, float)):
+            return {"lat": float(hit["lat"]), "lon": float(hit["lon"]),
+                    "precision": key.split("|", 1)[0], "key": key}
+    return None
+
+
+def _geo_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Distance orthodromique, pour le garde-fou anti-hallucination."""
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _geo_plausible(lib: dict, key: str, lat: float, lon: float) -> bool:
+    """Rejette ce qui ne peut pas être vrai. Une coordonnée fausse ne se voit pas
+    dans une fiche ; sur une carte, elle saute aux yeux. Deux filtres :
+    les bornes du globe, et la cohérence avec le pays quand on le connaît déjà."""
+    if not (-90.0 <= lat <= 90.0) or not (-180.0 <= lon <= 180.0):
+        return False
+    if abs(lat) < 0.01 and abs(lon) < 0.01:     # le fameux 0,0 du golfe de Guinée
+        return False
+    kind, _, rest = key.partition("|")
+    if kind == "country":
+        return True
+    country = rest.rsplit("|", 1)[-1] if rest else ""
+    anchor = (lib or {}).get(_geo_key("country", country))
+    if isinstance(anchor, dict) and isinstance(anchor.get("lat"), (int, float)):
+        if _geo_distance_km(lat, lon, float(anchor["lat"]), float(anchor["lon"])) > _GEO_MAX_DRIFT_KM:
+            return False
+    return True
+
+
+async def _gemini_geocode(
+    hass: HomeAssistant, api_key: str, items: list[tuple[str, str]]
+) -> tuple[dict, str | None]:
+    """Géocode un paquet de clés. Retourne ({clé: {lat, lon}}, code_erreur)."""
+    if not items:
+        return {}, None
+    lines = "\n".join(f'{key} -> {label}' for key, label in items)
+    payload, _usage, err = await _gemini_json(
+        hass, api_key, _GEO_SYSTEM,
+        "Géocode ces entrées. La clé est à gauche de la flèche, "
+        "le lieu à droite :\n" + lines,
+        temperature=0.0, max_tokens=2048, timeout=45,
+    )
+    if err or payload is None:
+        return {}, err or ERR_PARSE_ERROR
+    rows = payload if isinstance(payload, list) else payload.get("results") or []
+    wanted = {k for k, _ in items}
+    out: dict = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("key") or "").strip()
+        if key not in wanted:
+            continue
+        try:
+            lat, lon = float(row["lat"]), float(row["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[key] = {"lat": round(lat, 4), "lon": round(lon, 4)}
+    return out, None
+
+
 def _cellar_ai_summary(wines: list[dict]) -> list[dict]:
     """Résumé compact de la cave pour les prompts sommelier : une entrée par vin,
     uniquement les champs utiles au raisonnement (limite la taille des requêtes)."""
@@ -975,6 +1117,34 @@ def _cellar_ai_summary(wines: list[dict]) -> list[dict]:
             "structure":   w.get("structure_profile", ""),
         })
     return out
+
+
+async def _gemini_country_advice(
+    hass: HomeAssistant, api_key: str, country: str, wines: list[dict]
+) -> tuple[dict | None, dict, str | None]:
+    """Conseille sur les vins d'UN pays présents dans la cave, en s'appuyant sur
+    la spécialité de ce pays. On n'envoie que les vins du pays concerné : la cave
+    entière coûterait des tokens pour un conseil qui n'en a pas besoin."""
+    sys_prompt = (
+        "Tu es un sommelier. Retourne UNIQUEMENT un objet JSON valide, sans "
+        "markdown ni backticks, avec exactement ces champs :\n"
+        '  specialty : 1 phrase en français sur LA spécialité viticole du pays '
+        "(cépages emblématiques, style, ce qui fait sa signature)\n"
+        "  picks : tableau de 2 à 3 objets {name, vintage, why, pairing}, "
+        "choisis EXCLUSIVEMENT parmi les vins fournis\n"
+        "    - name : le nom du vin, copié à l'identique depuis la liste reçue\n"
+        "    - vintage : son millésime, ou \"\" s'il n'y en a pas\n"
+        "    - why : 1 à 2 phrases, pourquoi celui-ci maintenant (apogée, "
+        "style, ce qu'il illustre de la spécialité du pays)\n"
+        "    - pairing : un accord mets-vin court, en français\n"
+        "  note : 1 phrase de conseil général sur ces vins, ou \"\"\n"
+        "N'invente aucun vin : si la liste est courte, propose-en moins."
+    )
+    payload = {"pays": country, "vins": _cellar_ai_summary(wines)}
+    return await _gemini_json(
+        hass, api_key, sys_prompt, json.dumps(payload, ensure_ascii=False),
+        temperature=0.5, max_tokens=1400, timeout=45,
+    )
 
 
 async def _gemini_pair_menu(
@@ -1448,6 +1618,11 @@ async def _search_wines(
 # ── Setup ─────────────────────────────────────────────────────────────────────
 
 _CARD_URL_PATH = "/millesime/millesime-card.js"
+# v7.5.0 : contours des pays (TopoJSON Natural Earth 1:50m). Servi à part et
+# NON embarqué dans la carte : 560 Ko qu'il serait absurde de charger pour
+# quelqu'un qui n'ouvre jamais la carte du monde. Le navigateur le met en
+# cache, la version dans l'URL force le renouvellement à chaque mise à jour.
+_GEO_URL_PATH  = "/millesime/millesime-geo.json"
 
 
 async def _async_register_card(hass: HomeAssistant) -> None:
@@ -1460,6 +1635,16 @@ async def _async_register_card(hass: HomeAssistant) -> None:
     if not await hass.async_add_executor_job(os.path.exists, card_path):
         _LOGGER.error("Millésime : millesime-card.js INTROUVABLE (%s)", card_path)
         return
+    geo_path = os.path.join(os.path.dirname(__file__), "millesime-geo.json")
+    # Présence vérifiée UNE fois, hors de la boucle d'événements. Le faire dans
+    # le gestionnaire HTTP serait un accès disque bloquant à chaque requête —
+    # exactement ce que le détecteur strict de Home Assistant signale.
+    geo_exists = await hass.async_add_executor_job(os.path.exists, geo_path)
+    if not geo_exists:
+        _LOGGER.warning(
+            "Millésime : millesime-geo.json absent (%s) — la carte du monde "
+            "affichera « contours indisponibles »", geo_path,
+        )
 
     url = f"{_CARD_URL_PATH}?v={VERSION}"
 
@@ -1480,7 +1665,22 @@ async def _async_register_card(hass: HomeAssistant) -> None:
                 async def get(self, request):
                     return web.FileResponse(card_path, headers={"Cache-Control": "no-cache"})
 
+            class _MillesimeGeoView(HomeAssistantView):
+                url = _GEO_URL_PATH
+                name = "millesime:geo"
+                requires_auth = False
+
+                async def get(self, request):
+                    if not geo_exists:
+                        return web.Response(status=404, text="millesime-geo.json absent")
+                    # Contours figés pour une version donnée : un cache long est
+                    # justifié, l'URL porte déjà le numéro de version.
+                    return web.FileResponse(
+                        geo_path, headers={"Cache-Control": "public, max-age=31536000"}
+                    )
+
             hass.http.register_view(_MillesimeCardView())
+            hass.http.register_view(_MillesimeGeoView())
             ok = True
             _LOGGER.warning("Millésime : carte servie via vue HTTP sur %s", _CARD_URL_PATH)
         except Exception as exc:
@@ -1490,6 +1690,7 @@ async def _async_register_card(hass: HomeAssistant) -> None:
                 from homeassistant.components.http import StaticPathConfig
                 await hass.http.async_register_static_paths(
                     [StaticPathConfig(_CARD_URL_PATH, card_path, False)]
+                    + ([StaticPathConfig(_GEO_URL_PATH, geo_path, True)] if geo_exists else [])
                 )
                 ok = True
                 _LOGGER.warning("Millésime : carte servie via chemin statique")
@@ -1828,6 +2029,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             {"error": err} if err else {"result": result, "usage": usage})
 
     @websocket_api.websocket_command({
+        vol.Required("type"): "millesime/country_advice",
+        vol.Required("country"): str,
+        vol.Optional("cellar_id"): vol.Any(str, None),
+    })
+    @websocket_api.async_response
+    async def ws_country_advice(hass: HomeAssistant, connection, msg: dict) -> None:
+        """Conseils du sommelier sur les vins d'un pays donné (v7.5.0)."""
+        gkey = _gemini_key()
+        if not gkey:
+            connection.send_result(msg["id"], {"error": "no_key"})
+            return
+        country = (msg.get("country") or "").strip()
+        if not country:
+            connection.send_result(msg["id"], {"error": "empty_query"})
+            return
+        d = await hass.async_add_executor_job(_load, hass)
+        wines = [
+            w for w in _wines_of_cellar(d, msg.get("cellar_id"))
+            if _normalize(w.get("country", "")) == _normalize(country)
+        ]
+        if not wines:
+            connection.send_result(msg["id"], {"error": "empty_cellar"})
+            return
+        result, usage, err = await _gemini_country_advice(hass, gkey, country, wines)
+        connection.send_result(msg["id"],
+            {"error": err} if err else {"result": result, "usage": usage})
+
+    @websocket_api.websocket_command({
         vol.Required("type"): "millesime/opportunity",
         vol.Required("wine_text"): str,
         vol.Optional("cellar_id"): vol.Any(str, None),
@@ -1890,6 +2119,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     websocket_api.async_register_command(hass, ws_pair_menu)
     websocket_api.async_register_command(hass, ws_audit_cellar)
     websocket_api.async_register_command(hass, ws_opportunity)
+    websocket_api.async_register_command(hass, ws_country_advice)
     websocket_api.async_register_command(hass, ws_craving)
     websocket_api.async_register_command(hass, ws_ai_usage)
 
@@ -2062,6 +2292,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "vivino_url":   call.data.get("vivino_url", ""),
             "event":        call.data.get("event", ""),
             "gifted_by":    call.data.get("gifted_by", ""),
+            # v7.5.0 : provenance. Pour un cadeau, le détail reste dans
+            # gifted_by ; provenance ne porte que les achats.
+            "provenance_type": call.data.get("provenance_type", ""),
+            "provenance":      call.data.get("provenance", ""),
             "size":         call.data.get("size") or "75cl",
             "favorite":     bool(call.data.get("favorite", False)),
             "added_date":   call.data.get("added_date") or datetime.now().strftime("%Y-%m-%d"),
@@ -2078,6 +2312,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "tasting_notes", "food_pairing", "event", "vivino_rating",
             "image_url", "vivino_url", "size", "favorite", "shape", "gifted_by",
             "grapes",   # v7.1.9 : cépages (liste séparée par virgules)
+            "provenance_type", "provenance",   # v7.5.0 : d'où vient la bouteille
         ]
         for w in d["wines"]:
             if w["id"] == call.data["wine_id"]:
@@ -2588,6 +2823,75 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def svc_import_vinotag(call: ServiceCall) -> None:
         await _import_vinotag_run(call.data.get("cellar_id"))
 
+    async def _geo_run(d: dict, *, scope: str = "missing", limit: int = 400) -> dict:
+        """Complète la bibliothèque de coordonnées via Gemini.
+
+        scope="missing" : seulement les clés absentes (le cas courant, gratuit
+        pour tout ce qui est déjà connu). scope="all" : tout est re-géocodé, pour
+        corriger une bibliothèque douteuse.
+        Les pays passent EN PREMIER : ils servent ensuite de point d'ancrage au
+        garde-fou de plausibilité des appellations et des châteaux.
+        """
+        api_key = hass.data[DOMAIN][entry.entry_id].get("gemini_key", "")
+        if not api_key:
+            raise HomeAssistantError(
+                "Aucune clé Gemini : les coordonnées des châteaux viennent de l'IA."
+            )
+        lib = d.setdefault("geo_library", {})
+        wanted: dict = {}
+        for w in d.get("wines", []):
+            for key, label in _geo_candidates(w):
+                if key not in wanted:
+                    wanted[key] = label
+        todo = [(k, l) for k, l in wanted.items() if scope == "all" or k not in lib]
+        # pays d'abord, puis régions, appellations, châteaux
+        order = {"country": 0, "region": 1, "appellation": 2, "estate": 3}
+        todo.sort(key=lambda it: order.get(it[0].split("|", 1)[0], 9))
+        todo = todo[:limit]
+
+        total = len(todo)
+        added = rejected = 0
+        hass.bus.async_fire(f"{DOMAIN}_geo_progress", {"done": 0, "total": total})
+        for i in range(0, total, _GEO_BATCH):
+            chunk = todo[i:i + _GEO_BATCH]
+            try:
+                found, err = await _gemini_geocode(hass, api_key, chunk)
+            except Exception as exc:            # quota, réseau : on garde l'acquis
+                _LOGGER.warning("Millésime — géocodage interrompu : %s", exc)
+                break
+            if err:
+                _LOGGER.warning("Millésime — géocodage : %s", err)
+                break
+            now = datetime.now().strftime("%Y-%m-%d")
+            for key, pos in found.items():
+                if not _geo_plausible(lib, key, pos["lat"], pos["lon"]):
+                    rejected += 1
+                    continue
+                lib[key] = {"lat": pos["lat"], "lon": pos["lon"],
+                            "label": wanted.get(key, ""), "updated": now}
+                added += 1
+            hass.bus.async_fire(
+                f"{DOMAIN}_geo_progress",
+                {"done": min(i + _GEO_BATCH, total), "total": total},
+            )
+        hass.bus.async_fire(f"{DOMAIN}_geo_progress", {"done": total, "total": total})
+        if rejected:
+            _LOGGER.info(
+                "Millésime — %d coordonnée(s) écartée(s) : hors bornes ou trop "
+                "loin du pays annoncé", rejected,
+            )
+        return {"demandees": total, "ajoutees": added, "ecartees": rejected,
+                "bibliotheque": len(lib)}
+
+    async def svc_update_geo_library(call: ServiceCall) -> None:
+        """Met à jour la bibliothèque de coordonnées via Gemini."""
+        d = _get()
+        scope = "all" if call.data.get("refresh_all") else "missing"
+        limit = int(call.data.get("limit") or 400)
+        stats = await _geo_run(d, scope=scope, limit=limit)
+        await _persist(d)
+        _LOGGER.info("Millésime — bibliothèque géo : %s", stats)
+
     async def svc_refresh_wines(call: ServiceCall) -> None:
         """Dédoublonne la cave puis complète les fiches via Gemini.
 
@@ -2631,6 +2935,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # explicitement par l'utilisateur, comme convenu.
         update_prices   = bool(call.data.get("update_prices", False))
         tighten_apogee  = bool(call.data.get("tighten_apogee", False))
+        # v7.5.0 : le géocodage tourne APRÈS l'enrichissement, pour profiter
+        # des appellations et des pays que Gemini vient justement de remplir.
+        update_geo      = bool(call.data.get("update_geo", False))
         # Fenêtre d'apogée « trop large » : > 12 ans, la limite que notre PROMPT
         # impose lui-même à l'IA ("JAMAIS plus de 12 ans d'écart"). Une fenêtre
         # existante plus large que ça vient forcément d'avant ce garde-fou de
@@ -2693,6 +3000,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     changed = True
             if changed:
                 updated += 1
+
+        if update_geo:
+            try:
+                await _geo_run(d, scope="missing")
+            except Exception as exc:    # le rafraîchissement reste acquis
+                _LOGGER.warning("Millésime — géocodage non effectué : %s", exc)
             await asyncio.sleep(0.3)            # ménage le quota Gemini
         hass.bus.async_fire(f"{DOMAIN}_refresh_progress", {"done": total, "total": total, "finished": True})
         await _persist(d)
@@ -2769,6 +3082,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, "delete_exit",       svc_delete_exit)
     hass.services.async_register(DOMAIN, "import_vinotag",    svc_import_vinotag)
     hass.services.async_register(DOMAIN, "refresh_wines",     svc_refresh_wines)
+    hass.services.async_register(DOMAIN, "update_geo_library", svc_update_geo_library)
 
     # Import Vinotag AUTOMATIQUE au lancement si le fichier est présent
     if await hass.async_add_executor_job(

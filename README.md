@@ -46,6 +46,15 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Structure en bouche** 🍷 : 6 axes de dégustation (Tanins, Corps, Acidité, Gras, Alcool, Persistance) estimés par l'IA, affichés en barres sur la fiche, avec glossaire ℹ️ — et exploités par « Envie de… »
 - **IA automatique dans les accords** ✨ : la sélection d'un plat lance directement l'affinage Gemini (désactivable), fenêtre de progression avec **consommation de tokens** et **% du budget quotidien** du free tier Gemini (barre dans ⚙️ Options)
 
+### Carte des vins 🌍
+- **Carte du monde de la cave** : les pays dont vous possédez des bouteilles sont colorés par densité, ceux que vous avez bus sans qu'il en reste sont signalés à part. Compteur « pays en cave sur pays du monde »
+- **Passeport** : une pastille par pays, drapeau à l'appui, pleine quand il reste des bouteilles, creuse quand il ne reste que le souvenir — survol pour le détail
+- **Répartition de la cave** en treemap : surface proportionnelle au nombre de bouteilles, un coup d'œil suffit à voir ce qui domine
+- **Vue pays** : le territoire cadré sur lui-même, avec une punaise par domaine — pleine si le château est localisé précisément, en halo si la position est approchée
+- **Vue domaine** : les millésimes que vous en possédez, et la valeur correspondante
+- **Sommelier du pays** : la spécialité viticole du pays et 2 à 3 bouteilles à ouvrir parmi les vôtres
+- **Coordonnées par Gemini** : une bibliothèque locale de châteaux, appellations, régions et pays, remplie à la demande (service `update_geo_library` ou case à cocher dans ♻️ Compléter les fiches). Une clé déjà connue n'est jamais redemandée, et toute coordonnée aberrante est écartée
+
 ### Apogée & garde
 - **Profil de garde** 📈 : graphique dépliant, un segment horizontal par vin couvrant sa fenêtre d'apogée, ligne « aujourd'hui » — **filtres par couleur de vin et par région**
 - **Top 10 à ouvrir en priorité**, trié par urgence — les apogées **dépassées remontent en tête avec leur année réelle** (« avant 2020 ⚠️ »)
@@ -60,6 +69,11 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Plusieurs caves** dans la même instance : sélecteur dans l'en-tête de la carte, gestion (ajout, renommage, suppression) via ⚙️ Options
 - **Capteurs T° / hygrométrie et historique de valeur propres à chaque cave** ; capteurs Home Assistant globaux + par cave (bouteilles, valeur)
 - Option YAML `cellar_id` pour épingler une carte à une cave donnée (une carte par pièce/dashboard) ; le journal de dégustation reste commun
+
+### Provenance
+- **D'où vient la bouteille** : grande surface, caviste, propriété, foire aux vins, en ligne, cadeau, héritage — menu déroulant pour les statistiques, champ libre pour le nom réel, avec autocomplétion filtrée par type
+- **Cadeaux** : choisir « Cadeau » fait apparaître le champ « De la part de », avec autocomplétion sur les donateurs déjà saisis
+- **Export CSV** enrichi de la provenance
 
 ### Journal & import
 - **Journal de dégustation** 📓 : marquez une bouteille comme bue (note ⭐, date, commentaire), elle est archivée avec statistiques (nombre, note moyenne, total dépensé)
@@ -113,7 +127,7 @@ Sans clé, Millésime fonctionne avec Open Food Facts (recherche par nom et code
 
 ## 🛠️ Services disponibles
 
-Gestion des vins (`add_wine`, `update_wine`, `remove_wine`), des emplacements (`add_slot`, `update_slot`, `move_slot`, `remove_slot`), des casiers (`add_rack`, `update_rack`, `remove_rack` — avec `levels` pour la superposition et `cellar_id` pour la cave cible), des caves (`add_cellar`, `remove_cellar`, `rename_cellar`), dégustation (`drink_bottle`, `update_tasting`, `delete_tasting`), maintenance (`refresh_wines`, `value_snapshot`) et import (`import_vinotag`, avec `cellar_id` optionnel).
+Gestion des vins (`add_wine`, `update_wine`, `remove_wine`), des emplacements (`add_slot`, `update_slot`, `move_slot`, `remove_slot`), des casiers (`add_rack`, `update_rack`, `remove_rack` — avec `levels` pour la superposition et `cellar_id` pour la cave cible), des caves (`add_cellar`, `remove_cellar`, `rename_cellar`), dégustation (`drink_bottle`, `update_tasting`, `delete_tasting`), maintenance (`refresh_wines`, `update_geo_library`, `value_snapshot`) et import (`import_vinotag`, avec `cellar_id` optionnel).
 
 > Les anciens services (`add_bottle`, `add_floor`…) restent acceptés comme alias pour la compatibilité des automatisations existantes.
 
@@ -128,6 +142,17 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 ## 📝 Changelog
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
+
+### [7.5.0] — 2026-12
+La cave sur une carte, et d'où viennent les bouteilles.
+
+- ✨ **Carte des vins** 🌍 — un bouton dans l'en-tête fait basculer la cave en carte du monde : pays colorés par densité, pays déjà bus mais vides signalés à part, passeport à drapeaux et répartition en treemap. Un clic descend sur le pays — territoire cadré sur lui-même, une punaise par domaine — puis sur le domaine et ses millésimes. La carte vit **dans** la vue, pas dans une fenêtre par-dessus
+- ✨ **Sommelier par pays** — la spécialité viticole du pays, et 2 à 3 bouteilles à ouvrir choisies parmi les vôtres
+- ✨ **Coordonnées fournies par Gemini** — nouveau service `millesime.update_geo_library`, et une case 📍 dans ♻️ Compléter les fiches. On ne géocode pas une bouteille mais une **clé** (château, appellation, région, pays) : trente Pauillac ne coûtent qu'une entrée, et une clé déjà connue n'est jamais redemandée. Toute coordonnée hors des bornes du globe, posée en 0,0 ou située à plus de 900 km du pays annoncé est **écartée** — sur une carte, une erreur de pays se voit immédiatement
+- ✨ **Provenance d'une bouteille** (demandé par Alain sur HACF) — menu déroulant fermé (grande surface, caviste, propriété, foire aux vins, en ligne, cadeau, héritage, autre) doublé d'un champ libre à autocomplétion **filtrée par type** : les cavistes ne polluent pas la liste des foires. Choisir « Cadeau » fait apparaître le champ « De la part de », inchangé depuis la 7.0
+- 🔧 **« Cadeau » quitte la liste des Événements** — l'information a déménagé dans la Provenance, et la garder aux deux endroits affichait deux fois le même mot l'un sous l'autre. Événement retrouve son rôle : ce que vous comptez faire de la bouteille (ne pas toucher, à garder, grande occasion…). Les bouteilles déjà saisies en « Événement = Cadeau » se relisent automatiquement comme reçues en cadeau, donateur compris — **aucune migration, aucune donnée perdue** ; leur champ Événement repart simplement à vide à la première modification
+- 🐛 **Ligne « De la part de » affichée deux fois** sur la fiche d'un vin reçu en cadeau, la seconde ré-échappant une valeur déjà échappée (`Jean d'Arc` devenait `Jean d&#39;Arc`). Une seule ligne désormais, intégrée à la provenance
+- 🔧 Les contours des pays (Natural Earth 1:50 000 000, 240 pays) sont servis **à part** de la carte et chargés uniquement à l'ouverture de la carte du monde : qui ne s'en sert pas ne télécharge rien. Projection Natural Earth calculée dans la carte, donc contours et punaises ne peuvent pas se décaler l'un par rapport à l'autre
 
 ### [7.4.0] — 2026-12
 Sortir une bouteille maintenant, la noter plus tard.

@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.4.0";
+const MILLESIME_CARD_VERSION = "7.5.0";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -32,9 +32,217 @@ const EVENT_TYPES = [
   { v: "special",       l: "Grande occasion",  emoji: "🎉" },
   { v: "small_occasion",l: "Petite Occasion",   emoji: "🥂" },
   { v: "table",         l: "Vin de table",     emoji: "🍽️" },
-  { v: "gift",          l: "Cadeau",           emoji: "🎁" },
 ];
 const EVENT_LABEL = Object.fromEntries(EVENT_TYPES.map(e => [e.v, e]));
+
+// ── Provenance : d'où vient la bouteille ──────────────────────────────
+// Liste fermée, pour que filtres et statistiques soient possibles ; le détail
+// (enseigne, caviste, foire…) est saisi en texte libre à côté.
+// Le cas « Cadeau » ne crée PAS de nouvelle clé : il écrit dans gifted_by, qui
+// existe depuis la 7.0 — une seule vérité pour le nom du donateur.
+const PROVENANCE_TYPES = [
+  { v: "",         l: "— Non définie —",            emoji: "",   ask: "",                           eg: "" },
+  { v: "store",    l: "Grande surface",             emoji: "🏬", ask: "Quelle enseigne ?",           eg: "Leclerc Mérignac" },
+  { v: "caviste",  l: "Caviste",                    emoji: "🍇", ask: "Quel caviste ?",              eg: "Caves du Marché" },
+  { v: "domaine",  l: "Propriété / domaine",        emoji: "🏰", ask: "Acheté sur place, à qui ?",   eg: "Château Saint Ahon" },
+  { v: "foire",    l: "Foire aux vins",             emoji: "🎪", ask: "Quelle foire, quelle année ?",eg: "Foire Leclerc 2025" },
+  { v: "online",   l: "En ligne / box",             emoji: "🌐", ask: "Quel site ?",                 eg: "Vinatis" },
+  { v: "gift",     l: "Cadeau",                     emoji: "🎁", ask: "Qui vous a offert cette bouteille ?", eg: "" },
+  { v: "heritage", l: "Héritage / cave familiale",  emoji: "📜", ask: "De qui ?",                    eg: "Cave de mon grand-père" },
+  { v: "other",    l: "Autre",                      emoji: "❓", ask: "Préciser",                     eg: "" },
+];
+const PROVENANCE_LABEL = Object.fromEntries(PROVENANCE_TYPES.map(p => [p.v, p]));
+
+// ── Carte des vins (v7.5.0) ─────────────────────────────────────────────────
+// Les contours arrivent en TopoJSON (latitude/longitude), pas en chemins SVG
+// déjà projetés : les punaises des châteaux, elles, viennent de la bibliothèque
+// Gemini à l'exécution. Contours et punaises passent donc par la MÊME
+// projection, ce qui rend tout décalage entre les deux structurellement
+// impossible — et permet de zoomer sur un pays sans second jeu de données.
+const MAP_GEO_URL = "/millesime/millesime-geo.json";
+
+// Projection Natural Earth 1 (Tom Patterson, 2007) : le compromis retenu par
+// les atlas modernes. Contrairement à Mercator, le Groenland n'y fait pas la
+// taille de l'Afrique — ce qui compte quand on compare des surfaces de pays.
+function mmNE1(lonDeg, latDeg) {
+  const l = (lonDeg * Math.PI) / 180, p = (latDeg * Math.PI) / 180;
+  const p2 = p * p, p4 = p2 * p2;
+  return [
+    l * (0.8707 - 0.131979 * p2 + p4 * (-0.013791 + p4 * (0.003971 * p2 - 0.001529 * p4))),
+    p * (1.007226 + p2 * (0.015085 + p4 * (-0.044475 + 0.028874 * p2 - 0.005916 * p4))),
+  ];
+}
+
+// Décode un TopoJSON en anneaux de coordonnées géographiques.
+// Les arcs sont encodés en delta et partagés entre pays voisins : la frontière
+// franco-espagnole n'est stockée qu'une fois. C'est ce qui permet de tenir
+// 240 pays au 1:50 000 000 dans un fichier raisonnable.
+function mmTopoDecode(topo, objectName) {
+  const obj = topo?.objects?.[objectName];
+  if (!obj || !Array.isArray(topo.arcs)) return [];
+  const t = topo.transform;
+  const arcs = topo.arcs.map((arc) => {
+    let x = 0, y = 0;
+    return arc.map((d) => {
+      x += d[0]; y += d[1];
+      return t ? [x * t.scale[0] + t.translate[0], y * t.scale[1] + t.translate[1]]
+               : [d[0], d[1]];
+    });
+  });
+  const stitch = (idxs) => {
+    const pts = [];
+    for (const i of idxs) {
+      const a = i < 0 ? arcs[~i].slice().reverse() : arcs[i];
+      if (!a) continue;
+      for (let k = pts.length ? 1 : 0; k < a.length; k++) pts.push(a[k]);
+    }
+    return pts;
+  };
+  const out = [];
+  for (const g of (obj.geometries || [])) {
+    let rings = [];
+    if (g.type === "Polygon") rings = (g.arcs || []).map(stitch);
+    else if (g.type === "MultiPolygon") for (const poly of (g.arcs || [])) rings.push(...poly.map(stitch));
+    if (!rings.length) continue;
+    const p = g.properties || {};
+    out.push({ id: String(g.id ?? ""), en: p.n || "", fr: p.f || "", a2: p.a || "", rings });
+  }
+  return out;
+}
+
+// Drapeau emoji à partir du code ISO alpha-2 : les deux lettres deviennent les
+// « indicateurs régionaux » Unicode, que le système rend en drapeau.
+function mmFlag(a2) {
+  if (!a2 || a2.length !== 2) return "";
+  return String.fromCodePoint(
+    0x1F1E6 + a2.charCodeAt(0) - 65,
+    0x1F1E6 + a2.charCodeAt(1) - 65,
+  );
+}
+
+// Rectangle englobant, en coordonnées projetées.
+function mmBounds(features) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const f of features) {
+    for (const ring of f.rings) {
+      for (const pt of ring) {
+        const [x, y] = mmNE1(pt[0], pt[1]);
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  return { x0, y0, x1, y1 };
+}
+
+// Bornes du territoire PRINCIPAL d'un pays. Natural Earth range la Guadeloupe,
+// la Guyane, La Réunion et Mayotte dans « France » : cadrer sur l'ensemble des
+// anneaux donne une carte du quart du globe au lieu d'une carte de France.
+// On part de l'anneau de plus grande surface, puis on rapatrie ceux qui
+// gravitent autour — la Corse reste avec la France, la Sicile avec l'Italie,
+// la Tasmanie avec l'Australie, mais la Polynésie est laissée de côté.
+function mmMainBounds(feature) {
+  const rings = [];
+  for (const ring of feature.rings) {
+    if (ring.length < 4) continue;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, a = 0;
+    let px = null, py = null;
+    for (const pt of ring) {
+      const [x, y] = mmNE1(pt[0], pt[1]);
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      if (px !== null) a += px * y - x * py;
+      px = x; py = y;
+    }
+    rings.push({ x0, y0, x1, y1, a: Math.abs(a) / 2 });
+  }
+  if (!rings.length) return mmBounds([feature]);
+  rings.sort((p, q) => q.a - p.a);
+  let b = { x0: rings[0].x0, y0: rings[0].y0, x1: rings[0].x1, y1: rings[0].y1 };
+  // Deux passes : la seconde rattrape un satellite accroché à un satellite.
+  for (let pass = 0; pass < 2; pass++) {
+    const mx = (b.x1 - b.x0) * 0.4, my = (b.y1 - b.y0) * 0.4;
+    for (const r of rings) {
+      if (r.x1 < b.x0 - mx || r.x0 > b.x1 + mx || r.y1 < b.y0 - my || r.y0 > b.y1 + my) continue;
+      b = { x0: Math.min(b.x0, r.x0), y0: Math.min(b.y0, r.y0),
+            x1: Math.max(b.x1, r.x1), y1: Math.max(b.y1, r.y1) };
+    }
+  }
+  return b;
+}
+
+// Cadre la projection sur un rectangle donné, façon fitExtent.
+// Renvoie un objet qui sait placer une coordonnée géographique en pixels.
+function mmFit(bounds, w, h, pad) {
+  const bw = Math.max(bounds.x1 - bounds.x0, 1e-9);
+  const bh = Math.max(bounds.y1 - bounds.y0, 1e-9);
+  const k = Math.min((w - 2 * pad) / bw, (h - 2 * pad) / bh);
+  const tx = w / 2 - k * (bounds.x0 + bounds.x1) / 2;
+  // L'axe y de l'écran descend, celui de la projection monte : on l'inverse ici,
+  // une seule fois, plutôt que dans chaque appelant.
+  const ty = h / 2 + k * (bounds.y0 + bounds.y1) / 2;
+  return {
+    k, tx, ty, w, h,
+    pt(lon, lat) {
+      const r = mmNE1(lon, lat);
+      return [this.tx + this.k * r[0], this.ty - this.k * r[1]];
+    },
+  };
+}
+
+// Chemin SVG d'un jeu d'anneaux. Les points trop rapprochés à l'écran sont
+// sautés : au niveau mondial, un pays peut porter 4 000 points dont 95 % se
+// superposent au pixel près, et c'est ce qui fait ramer la vue, pas le nombre
+// de pays.
+function mmPath(rings, proj, minStep) {
+  const step = minStep == null ? 0.45 : minStep;
+  const out = [];
+  for (const ring of rings) {
+    if (ring.length < 4) continue;
+    let d = "", px = 0, py = 0, n = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const [x, y] = proj.pt(ring[i][0], ring[i][1]);
+      if (n === 0) { d = "M" + x.toFixed(1) + " " + y.toFixed(1); px = x; py = y; n = 1; continue; }
+      if (i < ring.length - 1 && Math.abs(x - px) < step && Math.abs(y - py) < step) continue;
+      d += "L" + x.toFixed(1) + " " + y.toFixed(1);
+      px = x; py = y; n++;
+    }
+    if (n >= 3) out.push(d + "Z");
+  }
+  return out.join("");
+}
+
+// Graticule : un méridien tous les 20°, un parallèle tous les 20°. Dessiné à la
+// volée, il ne pèse rien dans le fichier livré.
+function mmGraticule(proj) {
+  const seg = [];
+  for (let lon = -180; lon <= 180; lon += 20) {
+    const pts = [];
+    for (let lat = -85; lat <= 85; lat += 5) pts.push(proj.pt(lon, lat));
+    seg.push("M" + pts.map((p) => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L"));
+  }
+  for (let lat = -80; lat <= 80; lat += 20) {
+    const pts = [];
+    for (let lon = -180; lon <= 180; lon += 5) pts.push(proj.pt(lon, lat));
+    seg.push("M" + pts.map((p) => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L"));
+  }
+  return seg.join("");
+}
+
+// Contour du globe dans la projection : le cadre extérieur de la carte.
+function mmSpherePath(proj) {
+  const pts = [];
+  for (let lat = -90; lat <= 90; lat += 2) pts.push(proj.pt(-180, lat));
+  for (let lat = 90; lat >= -90; lat -= 2) pts.push(proj.pt(180, lat));
+  return "M" + pts.map((p) => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L") + "Z";
+}
+
+// Nuancier du treemap et de la carte : du bordeaux profond au grenat clair.
+const MAP_RAMP = ["#7B1D2E", "#8A2430", "#962A31", "#A02F31", "#A83331", "#AE3630"];
 
 // ── Bibliothèque d'accords mets/vin (locale, hors-ligne) ─────────────────────
 // 2 familles (Aliments, Recettes) → catégories → plats. Pour chaque plat :
@@ -1402,6 +1610,10 @@ class MillesimeCard extends HTMLElement {
       tasting_log: raw?.tasting_log || [],
       exit_log:    raw?.exit_log    || [],
       ai_usage:    raw?.ai_usage    || null,
+      // v7.5.0 : la bibliothèque de coordonnées. Cette projection est une liste
+      // BLANCHE — tout champ oublié ici n'atteint jamais la carte, sans la
+      // moindre erreur : la carte du monde resterait simplement vide.
+      geo_library: raw?.geo_library || {},
     };
   }
 
@@ -2360,6 +2572,28 @@ class MillesimeCard extends HTMLElement {
           </div>
         </div>` : ""}
 
+        ${(() => {
+          const prov = this._provenanceOf(b);
+          return `
+        <div class="mm-row">
+          <div class="mm-field" style="grid-column:1/-1">
+            <label class="mm-label">Provenance</label>
+            <select class="mm-input" id="bt-prov-type">
+              ${PROVENANCE_TYPES.map(p =>
+                `<option value="${p.v}" ${prov.type === p.v ? "selected" : ""}>${p.emoji ? p.emoji + " " : ""}${p.l}</option>`
+              ).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="mm-field" id="bt-prov-field" style="${(prov.type && prov.type !== "gift") ? "" : "display:none"}">
+          <label class="mm-label" id="bt-prov-label">${esc((prov.emoji ? prov.emoji + " " : "") + prov.ask)}</label>
+          <input class="mm-input" id="bt-provenance" list="bt-prov-list" autocomplete="off"
+            value="${esc(prov.type === "gift" ? "" : prov.detail)}" placeholder="${esc(prov.eg ? "ex. " + prov.eg : "")}">
+          <datalist id="bt-prov-list">
+            ${this._provenanceSuggestions(prov.type).map(n => `<option value="${esc(n)}"></option>`).join("")}
+          </datalist>
+        </div>`;
+        })()}
         <div class="mm-row">
           <div class="mm-field" style="grid-column:1/-1">
             <label class="mm-label">Événement</label>
@@ -2370,7 +2604,7 @@ class MillesimeCard extends HTMLElement {
             </select>
           </div>
         </div>
-        <div class="mm-field" id="bt-gift-field" style="${(b.event === "gift") ? "" : "display:none"}">
+        <div class="mm-field" id="bt-gift-field" style="${this._provenanceOf(b).type === "gift" ? "" : "display:none"}">
           <label class="mm-label">🎁 De la part de</label>
           <input class="mm-input" id="bt-gifted-by" list="bt-donors" autocomplete="off"
             value="${esc(b.gifted_by || "")}" placeholder="Qui vous a offert cette bouteille ?">
@@ -2538,11 +2772,32 @@ class MillesimeCard extends HTMLElement {
     const fileInput= box.querySelector("#photo-input");
     const fileInputCam = box.querySelector("#photo-input-cam");
 
-    // Champ « De la part de » visible uniquement si l'événement = Cadeau
-    const evSel = box.querySelector("#bt-event");
+    // Champ « De la part de » : piloté par la seule Provenance.
     const giftField = box.querySelector("#bt-gift-field");
-    evSel?.addEventListener("change", () => {
-      if (giftField) giftField.style.display = evSel.value === "gift" ? "" : "none";
+    const provSel   = box.querySelector("#bt-prov-type");
+    const provField = box.querySelector("#bt-prov-field");
+    const provInput = box.querySelector("#bt-provenance");
+    const provLabel = box.querySelector("#bt-prov-label");
+    const provList  = box.querySelector("#bt-prov-list");
+    const syncGift = () => {
+      if (giftField) giftField.style.display = provSel?.value === "gift" ? "" : "none";
+    };
+    provSel?.addEventListener("change", () => {
+      const t = provSel.value;
+      const meta = PROVENANCE_LABEL[t] || PROVENANCE_LABEL[""];
+      if (provField) provField.style.display = (t && t !== "gift") ? "" : "none";
+      if (provLabel) provLabel.textContent = (meta.emoji ? meta.emoji + " " : "") + meta.ask;
+      if (provInput) provInput.placeholder = meta.eg ? "ex. " + meta.eg : "";
+      if (provList) {
+        // Les suggestions sont filtrées par type : les cavistes ne polluent pas
+        // la liste des foires aux vins, et inversement.
+        provList.innerHTML = this._provenanceSuggestions(t)
+          .map(n => `<option value="${esc(n)}"></option>`).join("");
+      }
+      // Aucun couplage vers Événement : « reçue en cadeau » est une provenance,
+      // « ne pas toucher », « grande occasion » sont des intentions. Les écrire
+      // toutes deux « Cadeau » affichait deux fois le même mot l'un sous l'autre.
+      syncGift();
     });
 
     // ── Photo de la bouteille : preview + prise/galerie + URL + retrait ──
@@ -2906,6 +3161,11 @@ class MillesimeCard extends HTMLElement {
         vivino_rating: num("bt-vrating"),
         event:         box.querySelector("#bt-event")?.value || "",
         gifted_by:     box.querySelector("#bt-gifted-by")?.value?.trim() || "",
+        provenance_type: box.querySelector("#bt-prov-type")?.value || "",
+        // Pour un cadeau, le détail vit dans gifted_by : on n'écrit pas une
+        // seconde fois le nom du donateur dans provenance.
+        provenance:      (box.querySelector("#bt-prov-type")?.value === "gift")
+                           ? "" : (box.querySelector("#bt-provenance")?.value?.trim() || ""),
         image_url:     txt("bt-image_url"),
         vivino_url:    txt("bt-vivino_url"),
       };
@@ -3296,8 +3556,15 @@ class MillesimeCard extends HTMLElement {
                                 ? (b.drink_from || "?") + " — " + (b.drink_until || "?") : "")}
           ${_drow("Ajouté le",  b.added_date || "")}
           ${b.event && EVENT_LABEL[b.event]?.l ? _drow("Événement", EVENT_LABEL[b.event].emoji + " " + EVENT_LABEL[b.event].l) : ""}
-          ${b.gifted_by ? _drow("De la part de", "🎁 " + b.gifted_by) : ""}
-          ${b.event === "gift" && b.gifted_by ? _drow("De la part de", "🎁 " + esc(b.gifted_by)) : ""}
+          ${(() => {
+            // 7.5.0 : une seule ligne. Avant, la ligne « De la part de » était
+            // affichée DEUX fois quand l'événement valait Cadeau, et la seconde
+            // ré-échappait une valeur que _drow échappe déjà (Jean d'Arc → d&#39;Arc).
+            const p = this._provenanceOf(b);
+            return p.type
+              ? _drow("Provenance", (p.emoji ? p.emoji + " " : "") + p.label + (p.detail ? " — " + p.detail : ""))
+              : "";
+          })()}
         </div>
         ${b.tasting_notes ? `<div class="mm-notes mm-tasting">🍷 ${esc(b.tasting_notes)}</div>` : ""}
         ${this._aromaSectionHTML(b)}
@@ -4750,7 +5017,10 @@ class MillesimeCard extends HTMLElement {
       ${wine.vivino_rating ? row("Note", wine.vivino_rating + " / 5 ★") : ""}
       ${apo ? row("Apogée", apo) : ""}
       ${evt ? row("Occasion", evt) : ""}
-      ${wine.gifted_by ? row("De la part de", "🎁 " + wine.gifted_by) : ""}
+      ${(() => {
+        const p = this._provenanceOf(wine);
+        return p.type ? row("Provenance", (p.emoji ? p.emoji + " " : "") + p.label + (p.detail ? " — " + p.detail : "")) : "";
+      })()}
       ${row("Format", wine.size || "75cl")}
       <div class="bp-foot">
         <span>${wine.price ? Math.round(wine.price) + " €" : "Prix —"}</span>
@@ -4821,7 +5091,8 @@ class MillesimeCard extends HTMLElement {
   _exportCSV() {
     const wines = this._data?.wines || [];
     const cols = ["Nom", "Millésime", "Type", "Appellation", "Région", "Pays", "Producteur",
-                  "Prix", "Note", "Format", "Emplacement", "Événement", "Coup de cœur", "Apogée début", "Apogée fin"];
+                  "Prix", "Note", "Format", "Emplacement", "Événement", "Coup de cœur", "Apogée début", "Apogée fin",
+                  "Provenance", "Détail provenance"];
     const cell = (v) => {
       const s = String(v ?? "");
       return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -4830,11 +5101,13 @@ class MillesimeCard extends HTMLElement {
     for (const w of wines) {
       const t = WINE_TYPES[w.type] || WINE_TYPES.red;
       const evt = (EVENT_TYPES.find(x => x.v === w.event)?.l) || "";
+      const prov = this._provenanceOf(w);
       for (const s of (w.slots || [])) {
         lines.push([
           w.name, w.vintage, t.label, w.appellation, w.region, w.country, w.producer,
           w.price || "", w.vivino_rating || "", w.size || "75cl",
           this._slotLabel(s), evt, w.favorite ? "Oui" : "", w.drink_from || "", w.drink_until || "",
+          prov.type ? prov.label : "", prov.detail,
         ].map(cell).join(";"));
       }
     }
@@ -5689,7 +5962,9 @@ class MillesimeCard extends HTMLElement {
         ${this._renderHeader(data, wines)}
         ${this._renderFilters()}
         <div class="cellar">
-          ${racks.length === 0
+          ${this._view === "map"
+            ? this._renderMapStage()
+            : racks.length === 0
             ? this._renderEmpty()
             : (this._view === "3d"
                 ? `<div class="view3d-stage" id="view3d-stage"></div>`
@@ -5753,6 +6028,7 @@ class MillesimeCard extends HTMLElement {
             <div class="stat stat-clickable" id="btn-history" title="Évolution de la valeur de la cave">
               <span class="stat-value">${value > 0 ? Math.round(value) + "€" : "—"}</span><span class="stat-label">Valeur</span>
             </div>
+            <button class="btn-icon btn-map-top${this._view === "map" ? " on" : ""}" id="btn-map" title="Carte des vins" aria-label="Carte des vins">🌍</button>
             <button class="btn-icon btn-options-top" id="btn-options" title="Options" aria-label="Options">⚙️</button>
           </div>
           <div class="header-actions">
@@ -6019,6 +6295,9 @@ class MillesimeCard extends HTMLElement {
           checkboxes: [{
             key: "tighten_apogee",
             label: "📐 Resserrer les fenêtres d'apogée trop larges (> 12 ans d'écart)",
+          }, {
+            key: "update_geo",
+            label: "📍 Compléter les coordonnées des châteaux (pour la carte)",
           }],
         }
       );
@@ -6027,6 +6306,7 @@ class MillesimeCard extends HTMLElement {
       await this._callService("refresh_wines", {
         update_prices: !!res.checked,
         tighten_apogee: !!res.tighten_apogee,
+        update_geo: !!res.update_geo,
       });
     });
     box.querySelector("#btn-cellars")?.addEventListener("click", () => this._openModal("cellars"));
@@ -6210,6 +6490,545 @@ class MillesimeCard extends HTMLElement {
       if (p) seen.set(p.toLowerCase(), p);
     }
     return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  }
+
+  // Provenance effective d'un vin, avec repli sur les données d'avant la 7.5.0 :
+  // une bouteille qui porte un donateur EST une bouteille reçue en cadeau. On la
+  // lit comme telle sans toucher au fichier de données — aucune migration.
+  _provenanceOf(w) {
+    let type = w?.provenance_type || "";
+    if (!type && ((w?.gifted_by || "").trim() || w?.event === "gift")) type = "gift";
+    const meta = PROVENANCE_LABEL[type] || PROVENANCE_LABEL[""];
+    const detail = (type === "gift" ? (w?.gifted_by || "") : (w?.provenance || "")).trim();
+    return { type, detail, label: meta.l, emoji: meta.emoji, ask: meta.ask, eg: meta.eg };
+  }
+
+  // Valeurs déjà saisies pour un type donné. Le cadeau retombe sur la liste des
+  // donateurs, qui existe déjà et sert aussi au journal Ventes & Cadeaux.
+  _provenanceSuggestions(type) {
+    if (type === "gift") return this._donorSuggestions();
+    if (!type) return [];
+    const set = new Set();
+    for (const w of (this._data?.wines || [])) {
+      if ((w.provenance_type || "") !== type) continue;
+      const v = (w.provenance || "").trim();
+      if (v) set.add(v);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }
+
+  // ── Coordonnées (7.5.0) ───────────────────────────────────────────────────
+  // La carte ne calcule rien : elle lit la bibliothèque remplie par Gemini côté
+  // intégration. Même cascade qu'au backend — château, appellation, région, pays
+  // — et la précision retenue est renvoyée pour que la carte distingue une
+  // position exacte d'une position approchée.
+  _geoNorm(v) {
+    return String(v ?? "").toLowerCase()
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/\b(19|20)\d{2}\b/g, "")
+      .replace(/\s+/g, " ").trim();
+  }
+
+  _geoKey(kind, ...parts) {
+    const vals = parts.map(p => this._geoNorm(p));
+    if (!vals.length || !vals[0]) return "";
+    return kind + "|" + vals.filter(Boolean).join("|");
+  }
+
+  _geoCandidates(w) {
+    const prod = (w?.producer || "").trim(), app = (w?.appellation || "").trim();
+    const reg = (w?.region || "").trim(), cty = (w?.country || "").trim();
+    return [
+      this._geoKey("estate", prod, app || reg, cty),
+      this._geoKey("appellation", app, cty),
+      this._geoKey("region", reg, cty),
+      this._geoKey("country", cty),
+    ].filter(Boolean);
+  }
+
+  _geoOf(w) {
+    const lib = this._data?.geo_library || {};
+    for (const key of this._geoCandidates(w)) {
+      const hit = lib[key];
+      if (hit && typeof hit.lat === "number" && typeof hit.lon === "number") {
+        return { lat: hit.lat, lon: hit.lon, precision: key.split("|")[0], key };
+      }
+    }
+    return null;
+  }
+
+  // Combien de bouteilles sont situées, et à quelle finesse.
+  _geoCoverage() {
+    let exact = 0, approx = 0, none = 0;
+    for (const w of (this._data?.wines || [])) {
+      const qty = (w.slots || []).length;
+      if (qty <= 0) continue;
+      const g = this._geoOf(w);
+      if (!g) none += qty;
+      else if (g.precision === "estate") exact += qty;
+      else approx += qty;
+    }
+    return { exact, approx, none, total: exact + approx + none };
+  }
+
+  // ── Carte des vins : données ──────────────────────────────────────────────
+
+  // Les contours ne sont chargés QUE si la carte est ouverte, et une seule fois
+  // par session. Un utilisateur qui ne s'en sert pas ne télécharge jamais les
+  // 560 Ko — c'est tout l'intérêt de ne pas les avoir embarqués dans la carte.
+  async _mapEnsureGeo() {
+    if (this._geoFeat) return this._geoFeat;
+    if (this._geoLoading) return this._geoLoading;
+    this._geoLoading = (async () => {
+      try {
+        const res = await fetch(MAP_GEO_URL + "?v=" + MILLESIME_CARD_VERSION, { cache: "force-cache" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const topo = await res.json();
+        this._geoFeat = mmTopoDecode(topo, "countries");
+        this._geoIdx = null;          // l'index par nom suit les contours
+        this._geoErr = this._geoFeat.length ? "" : "fichier illisible";
+      } catch (e) {
+        this._geoFeat = [];
+        this._geoErr = String(e.message || e);
+      }
+      this._geoLoading = null;
+      if (this._view === "map") this._render();
+      return this._geoFeat;
+    })();
+    return this._geoLoading;
+  }
+
+  // Index des contours par nom normalisé, français ET anglais : la cave stocke
+  // « Italie », Natural Earth dit « Italy ». Les deux mènent au même pays.
+  _mapIndex() {
+    if (this._geoIdx) return this._geoIdx;
+    const idx = {};
+    for (const f of (this._geoFeat || [])) {
+      if (f.fr) idx[this._geoNorm(f.fr)] = f;
+      if (f.en) idx[this._geoNorm(f.en)] = f;
+    }
+    this._geoIdx = idx;
+    return idx;
+  }
+
+  // Un pays de la cave : ce qu'on y possède, ce qu'on y a bu, ses domaines.
+  // Les bouteilles bues viennent du journal de dégustation : c'est la « coche »
+  // demandée — un pays goûté mais vide se distingue d'un pays jamais touché.
+  _mapCountries() {
+    const idx = this._mapIndex();
+    const out = new Map();
+    const touch = (name) => {
+      const label = (name || "").trim();
+      if (!label) return null;
+      const key = this._geoNorm(label);
+      if (!out.has(key)) {
+        const feature = idx[key] || null;
+        out.set(key, {
+          key, label, feature,
+          flag: feature ? mmFlag(feature.a2) : "",
+          bottles: 0, drunk: 0, estates: new Map(), value: 0,
+        });
+      }
+      return out.get(key);
+    };
+    for (const w of (this._data?.wines || [])) {
+      const qty = (w.slots || []).length;
+      if (qty <= 0) continue;
+      const c = touch(w.country);
+      if (!c) continue;
+      c.bottles += qty;
+      c.value += (Number(w.price) || 0) * qty;
+      const estateName = (w.producer || w.appellation || w.name || "").trim();
+      if (estateName) {
+        const ek = this._geoNorm(estateName);
+        if (!c.estates.has(ek)) {
+          c.estates.set(ek, { label: estateName, bottles: 0, wines: [], geo: this._geoOf(w) });
+        }
+        const e = c.estates.get(ek);
+        e.bottles += qty;
+        e.wines.push(w);
+        if (!e.geo) e.geo = this._geoOf(w);
+      }
+    }
+    for (const t of (this._data?.tasting_log || [])) {
+      const c = touch(t.country);
+      if (c) c.drunk += 1;
+    }
+    return [...out.values()].sort((a, b) => b.bottles - a.bottles || a.label.localeCompare(b.label));
+  }
+
+  // Treemap « squarifié » : les rectangles tendent vers le carré, ce qui rend
+  // les surfaces réellement comparables à l'œil. Un empilement en bandes, lui,
+  // donne des lamelles qu'on ne sait pas comparer.
+  _mapSquarify(items, W, H) {
+    const out = [];
+    let x = 0, y = 0, w = W, h = H;
+    const rest = items.filter((i) => i.n > 0).slice();
+    let rem = rest.reduce((s, i) => s + i.n, 0);
+    let guard = 0;
+    while (rest.length && rem > 0 && guard++ < 500) {
+      const vert = w >= h, side = vert ? h : w, scale = (w * h) / rem;
+      const row = [];
+      let rowSum = 0, best = Infinity;
+      while (rest.length) {
+        const thick = ((rowSum + rest[0].n) * scale) / side;
+        const r = Math.max(...[...row, rest[0]].map((it) => {
+          const len = (it.n * scale) / thick;
+          return Math.max(thick / len, len / thick);
+        }));
+        if (r <= best) { best = r; rowSum += rest[0].n; row.push(rest.shift()); } else break;
+      }
+      if (!row.length) break;
+      const thick = (rowSum * scale) / side;
+      let off = vert ? y : x;
+      for (const it of row) {
+        const len = (it.n * scale) / thick;
+        out.push(vert ? { ...it, x, y: off, w: thick, h: len }
+                      : { ...it, x: off, y, w: len, h: thick });
+        off += len;
+      }
+      if (vert) { x += thick; w -= thick; } else { y += thick; h -= thick; }
+      rem -= rowSum;
+    }
+    return out;
+  }
+
+  // ── Carte des vins : rendu ────────────────────────────────────────────────
+
+  _renderMapStage() {
+    if (!this._geoFeat) {
+      this._mapEnsureGeo();
+      return `<div class="map-stage map-stage--wait"><div class="map-wait">
+        <span class="map-wait-globe">🌍</span>
+        <span>Chargement des contours…</span></div></div>`;
+    }
+    if (!this._geoFeat.length) {
+      return `<div class="map-stage map-stage--wait"><div class="map-wait">
+        <span class="map-wait-globe">🗺️</span>
+        <span>Contours indisponibles${this._geoErr ? " — " + esc(this._geoErr) : ""}</span>
+        <span class="map-wait-hint">La carte a besoin du fichier millesime-geo.json, livré avec l'intégration.</span>
+      </div></div>`;
+    }
+    const level = this._mapLevel || "world";
+    if (level === "estate")    return this._renderMapEstate();
+    if (level === "sommelier") return this._renderMapSommelier();
+    if (level === "country")   return this._renderMapCountry();
+    return this._renderMapWorld();
+  }
+
+  // Niveau 1 — le monde : où ma cave a poussé.
+  _renderMapWorld() {
+    const W = 980, H = 440;
+    const proj = mmFit(mmBounds(this._geoFeat), W, H, 6);
+    const countries = this._mapCountries();
+    const byFeature = new Map();
+    for (const c of countries) if (c.feature) byFeature.set(c.feature.id, c);
+
+    const owned = [], visited = [], rest = [];
+    for (const f of this._geoFeat) {
+      const c = byFeature.get(f.id);
+      const d = mmPath(f.rings, proj);
+      if (!d) continue;
+      if (c && c.bottles > 0) owned.push({ d, c });
+      else if (c && c.drunk > 0) visited.push({ d, c });
+      else rest.push(d);
+    }
+    const max = Math.max(1, ...owned.map((o) => o.c.bottles));
+    const shade = (n) => MAP_RAMP[Math.min(MAP_RAMP.length - 1,
+      Math.floor((1 - n / max) * (MAP_RAMP.length - 1) + 0.0001))];
+
+    const totalPays = this._geoFeat.length;
+    const nOwned = owned.length, nVisited = visited.length;
+    const cave = countries.reduce((s, c) => s + c.bottles, 0);
+
+    return `<div class="map-stage">
+      <div class="map-split">
+        <div class="map-canvas">
+          <svg viewBox="0 0 ${W} ${H}" class="map-svg" role="img"
+               aria-label="Carte du monde des pays représentés dans la cave">
+            <path class="mp-sphere" d="${mmSpherePath(proj)}"/>
+            <path class="mp-grat" d="${mmGraticule(proj)}"/>
+            <path class="mp-rest" d="${rest.join("")}"/>
+            ${visited.map((v) => `<path class="mp-visited" d="${v.d}"
+              data-country="${esc(v.c.key)}"><title>${esc(v.c.label)} — ${v.c.drunk} dégustée${v.c.drunk > 1 ? "s" : ""}, plus rien en cave</title></path>`).join("")}
+            ${owned.map((o) => `<path class="mp-owned" d="${o.d}" fill="${shade(o.c.bottles)}"
+              data-country="${esc(o.c.key)}"><title>${esc(o.c.label)} — ${o.c.bottles} bouteille${o.c.bottles > 1 ? "s" : ""}</title></path>`).join("")}
+          </svg>
+          <div class="map-legend">
+            <span class="ml-item"><i class="ml-sw ml-sw--owned"></i>en cave</span>
+            <span class="ml-item"><i class="ml-sw ml-sw--visited"></i>déjà bu, cave vide</span>
+            <span class="ml-item ml-hint">Cliquez un pays</span>
+          </div>
+        </div>
+        <aside class="map-side">
+          <div class="map-kpi">
+            <span class="mk-n">${nOwned}<span class="mk-tot">/${totalPays}</span></span>
+            <span class="mk-l">pays en cave${nVisited ? ` · ${nVisited} déjà bu${nVisited > 1 ? "s" : ""}` : ""}</span>
+          </div>
+          ${(() => {
+            const cov = this._geoCoverage();
+            return cov.none > 0
+              ? `<div class="map-note">📍 ${cov.none} bouteille${cov.none > 1 ? "s" : ""} sans position.
+                   Lancez ♻️ Compléter les fiches en cochant les coordonnées, ou le service
+                   <code>millesime.update_geo_library</code>.</div>`
+              : "";
+          })()}
+          ${this._renderPassport(countries)}
+          ${this._renderTreemap(countries, cave)}
+        </aside>
+      </div>
+    </div>`;
+  }
+
+  // Le passeport : une pastille par pays, pleine si la cave en contient encore,
+  // creuse si le pays n'a laissé qu'un souvenir au journal.
+  _renderPassport(countries) {
+    const shown = countries.filter((c) => c.bottles > 0 || c.drunk > 0).slice(0, 28);
+    if (!shown.length) return "";
+    return `<div class="map-pp">
+      <div class="pp-head">Passeport</div>
+      <div class="pp-grid">
+        ${shown.map((c, i) => {
+          const full = c.bottles > 0;
+          const info = full
+            ? `${c.bottles} bouteille${c.bottles > 1 ? "s" : ""}${c.estates.size ? ` · ${c.estates.size} domaine${c.estates.size > 1 ? "s" : ""}` : ""}`
+            : `${c.drunk} dégustée${c.drunk > 1 ? "s" : ""} · plus rien en cave`;
+          const right = i % 4 >= 2 ? " pp-dot--r" : "";
+          return `<button type="button" class="pp-dot${full ? "" : " pp-dot--empty"}${right}"
+            data-country="${esc(c.key)}" aria-label="${esc(c.label)}">
+            <span class="pp-ini${c.flag ? " pp-ini--flag" : ""}">${c.flag || esc(c.label.slice(0, 2).toUpperCase())}</span>
+            <span class="pp-tip">
+              <span class="pp-tip-name">${c.flag ? c.flag + " " : ""}${esc(c.label)}</span>
+              <span class="pp-tip-info">${esc(info)}</span>
+              ${c.value > 0 ? `<span class="pp-tip-sub">${Math.round(c.value)} € en cave</span>` : ""}
+            </span>
+          </button>`;
+        }).join("")}
+      </div>
+    </div>`;
+  }
+
+  // Répartition de la cave : surface proportionnelle au nombre de bouteilles.
+  // La gouttière entre pays vient d'une bordure transparente + background-clip,
+  // et NON d'un background raccourci : le raccourci réinitialise background-clip
+  // et la gouttière disparaît sans prévenir.
+  _renderTreemap(countries, cave) {
+    const live = countries.filter((c) => c.bottles > 0);
+    if (!live.length || !cave) return "";
+    const TOP = live.length > 6 ? 5 : 6;
+    const head = live.slice(0, TOP).map((c) => ({ label: c.label, n: c.bottles, key: c.key }));
+    const tail = live.slice(TOP);
+    const items = tail.length
+      ? [...head, { label: `+${tail.length} pays`, n: tail.reduce((s, c) => s + c.bottles, 0), tail: true }]
+      : head;
+    const W = 100, H = 62;
+    return `<div class="map-tm">
+      <div class="tm-head">Répartition de la cave <span class="tm-sub">${cave} bouteilles</span></div>
+      <div class="tm-box">
+        ${this._mapSquarify(items, W, H).map((t, i) => {
+          const wide = t.w / W > 0.16, tall = t.h / H > 0.28;
+          return `<div class="tm-cell${t.tail ? " tm-cell--tail" : ""}"
+            ${t.key ? `data-country="${esc(t.key)}"` : ""}
+            style="left:${(t.x / W * 100).toFixed(2)}%;top:${(t.y / H * 100).toFixed(2)}%;width:${(t.w / W * 100).toFixed(2)}%;height:${(t.h / H * 100).toFixed(2)}%;${t.tail ? "" : `background-color:${MAP_RAMP[Math.min(i, MAP_RAMP.length - 1)]};`}"
+            title="${esc(t.label)} — ${t.n} bouteille${t.n > 1 ? "s" : ""}">
+            <span class="tm-name">${esc(t.label)}</span>
+            <span class="tm-n">${wide && tall ? `${t.n} bouteille${t.n > 1 ? "s" : ""}` : t.n}</span>
+          </div>`;
+        }).join("")}
+      </div>
+    </div>`;
+  }
+
+  // Niveau 2 — un pays : où sont les domaines.
+  _renderMapCountry() {
+    const c = this._mapCountries().find((x) => x.key === this._mapCountry);
+    if (!c || !c.feature) { this._mapLevel = "world"; return this._renderMapWorld(); }
+    const W = 620, H = 440;
+    const proj = mmFit(mmMainBounds(c.feature), W, H, 26);
+
+    // Les voisins donnent le contexte : un domaine alsacien doit se lire comme
+    // proche de l'Allemagne, pas comme flottant dans le vide.
+    const b = mmMainBounds(c.feature);
+    const pad = Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.9;
+    const near = this._geoFeat.filter((f) => {
+      if (f.id === c.feature.id) return false;
+      const fb = mmBounds([f]);
+      return fb.x1 > b.x0 - pad && fb.x0 < b.x1 + pad && fb.y1 > b.y0 - pad && fb.y0 < b.y1 + pad;
+    });
+
+    const estates = [...c.estates.values()]
+      .sort((a, z) => z.bottles - a.bottles)
+      .map((e) => ({ ...e, xy: e.geo ? proj.pt(e.geo.lon, e.geo.lat) : null }));
+    const placed = estates.filter((e) => e.xy);
+    const unplaced = estates.length - placed.length;
+
+    return `<div class="map-stage">
+      ${this._mapCrumb([c.label])}
+      <div class="map-split map-split--country">
+        <div class="map-canvas">
+          <svg viewBox="0 0 ${W} ${H}" class="map-svg" role="img" aria-label="Carte de ${esc(c.label)}">
+            <path class="mp-near" d="${near.map((f) => mmPath(f.rings, proj, 0.3)).join("")}"/>
+            <path class="mp-focus" d="${mmPath(c.feature.rings, proj, 0.25)}"/>
+            ${placed.map((e, i) => {
+              const exact = e.geo.precision === "estate";
+              const r = Math.max(5, Math.min(13, 4 + Math.sqrt(e.bottles) * 2.6));
+              return `<g class="mp-pin${exact ? "" : " mp-pin--approx"}" data-estate="${esc(e.label)}">
+                ${exact ? "" : `<circle class="mp-halo" cx="${e.xy[0].toFixed(1)}" cy="${e.xy[1].toFixed(1)}" r="${(r + 7).toFixed(1)}"/>`}
+                <circle class="mp-dot" cx="${e.xy[0].toFixed(1)}" cy="${e.xy[1].toFixed(1)}" r="${r.toFixed(1)}"/>
+                <text class="mp-dotn" x="${e.xy[0].toFixed(1)}" y="${(e.xy[1] + 3.6).toFixed(1)}">${e.bottles}</text>
+                <title>${esc(e.label)} — ${e.bottles} bouteille${e.bottles > 1 ? "s" : ""}${exact ? "" : " (position approchée)"}</title>
+              </g>`;
+            }).join("")}
+          </svg>
+          <div class="map-legend">
+            <span class="ml-item"><i class="ml-sw ml-sw--pin"></i>château localisé</span>
+            <span class="ml-item"><i class="ml-sw ml-sw--halo"></i>position approchée</span>
+          </div>
+        </div>
+        <aside class="map-side">
+          <div class="map-kpi">
+            <span class="mk-n">${c.bottles}</span>
+            <span class="mk-l">bouteille${c.bottles > 1 ? "s" : ""} · ${c.estates.size} domaine${c.estates.size > 1 ? "s" : ""}</span>
+          </div>
+          ${unplaced ? `<div class="map-note">📍 ${unplaced} domaine${unplaced > 1 ? "s" : ""} sans coordonnées — lancez « Compléter les fiches » en cochant les coordonnées.</div>` : ""}
+          <div class="map-list">
+            ${estates.slice(0, 40).map((e) => `<button type="button" class="ml-row" data-estate="${esc(e.label)}">
+              <span class="ml-name">${esc(e.label)}</span>
+              <span class="ml-meta">${e.geo ? (e.geo.precision === "estate" ? "📍" : "◌") : "—"}</span>
+              <span class="ml-q">${e.bottles}</span>
+            </button>`).join("")}
+          </div>
+          <button type="button" class="mm-btn mm-btn-som" id="map-som">🍷 Conseils du sommelier · ${esc(c.label)}</button>
+        </aside>
+      </div>
+    </div>`;
+  }
+
+  // Niveau 3 — un domaine : ce que j'en ai, millésime par millésime.
+  _renderMapEstate() {
+    const c = this._mapCountries().find((x) => x.key === this._mapCountry);
+    const e = c && [...c.estates.values()].find((x) => x.label === this._mapEstate);
+    if (!e) { this._mapLevel = "country"; return this._renderMapCountry(); }
+    const rows = e.wines.slice().sort((a, b) =>
+      String(b.vintage || "").localeCompare(String(a.vintage || "")));
+    const value = rows.reduce((s, w) => s + (Number(w.price) || 0) * (w.slots || []).length, 0);
+    return `<div class="map-stage">
+      ${this._mapCrumb([c.label, e.label])}
+      <div class="map-estate">
+        <div class="me-head">
+          <span class="me-name">${esc(e.label)}</span>
+          <span class="me-sub">${esc(c.label)}${e.geo ? (e.geo.precision === "estate" ? " · 📍 localisé" : " · ◌ position approchée") : ""}</span>
+        </div>
+        <div class="me-kpis">
+          <span class="me-kpi"><b>${e.bottles}</b>bouteille${e.bottles > 1 ? "s" : ""}</span>
+          <span class="me-kpi"><b>${rows.length}</b>vin${rows.length > 1 ? "s" : ""}</span>
+          <span class="me-kpi"><b>${Math.round(value)} €</b>valeur</span>
+        </div>
+        <div class="me-rows">
+          ${rows.map((w) => {
+            const q = (w.slots || []).length;
+            const t = WINE_TYPES[w.type] || WINE_TYPES.red;
+            return `<button type="button" class="me-row" data-wine="${esc(w.id)}">
+              <span class="me-y">${esc(String(w.vintage || "—"))}</span>
+              <span class="me-wn">${t.emoji} ${esc(w.name || "Sans nom")}</span>
+              <span class="me-ap">${esc(w.appellation || w.region || "")}</span>
+              <span class="me-q">${q}</span>
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // Niveau 4 — le sommelier du pays : ce qu'il faut boire, et sa spécialité.
+  _renderMapSommelier() {
+    const c = this._mapCountries().find((x) => x.key === this._mapCountry);
+    if (!c) { this._mapLevel = "world"; return this._renderMapWorld(); }
+    const adv = this._mapAdvice;
+    const loading = this._mapAdviceLoading;
+    return `<div class="map-stage">
+      ${this._mapCrumb([c.label, "Sommelier"])}
+      <div class="map-som">
+        <div class="ms-head"><span class="ms-ico">🍷</span>
+          <span class="ms-t">Le sommelier · vos vins — ${esc(c.label)}</span></div>
+        ${loading
+          ? `<div class="ms-wait">Le sommelier réfléchit…</div>`
+          : adv && adv.country === c.key
+            ? `<div class="ms-body">
+                ${adv.specialty ? `<div class="ms-spec"><span class="ms-lab">Spécialité du pays</span>${esc(adv.specialty)}</div>` : ""}
+                ${(adv.picks || []).map((p) => `<div class="ms-pick">
+                  <div class="ms-pn">${esc(p.name || "")}${p.vintage ? ` <i>${esc(String(p.vintage))}</i>` : ""}</div>
+                  <div class="ms-pw">${esc(p.why || "")}</div>
+                  ${p.pairing ? `<div class="ms-pp">🍽️ ${esc(p.pairing)}</div>` : ""}
+                </div>`).join("")}
+                ${adv.note ? `<div class="ms-note">${esc(adv.note)}</div>` : ""}
+              </div>`
+            : `<div class="ms-wait">Aucun conseil pour l'instant.</div>`}
+      </div>
+    </div>`;
+  }
+
+  _mapCrumb(parts) {
+    return `<div class="map-crumb">
+      <button type="button" class="map-back" id="map-back" aria-label="Retour">&#8249;</button>
+      <span class="mc-path">${parts.map((p) => `<span>${esc(p)}</span>`).join(`<i>›</i>`)}</span>
+    </div>`;
+  }
+
+  // ── Carte des vins : navigation ───────────────────────────────────────────
+
+  _bindMapListeners(root) {
+    const go = (fn) => { fn(); this._render(); };
+    root.querySelectorAll("[data-country]").forEach((el) =>
+      el.addEventListener("click", () => go(() => {
+        this._mapCountry = el.dataset.country;
+        this._mapLevel = "country";
+      })));
+    root.querySelectorAll("[data-estate]").forEach((el) =>
+      el.addEventListener("click", () => go(() => {
+        this._mapEstate = el.dataset.estate;
+        this._mapLevel = "estate";
+      })));
+    root.querySelectorAll("[data-wine]").forEach((el) =>
+      el.addEventListener("click", () => {
+        const w = (this._data?.wines || []).find((x) => x.id === el.dataset.wine);
+        if (w) this._openModal("detail", { wine: w });
+      }));
+    root.querySelector("#map-back")?.addEventListener("click", () => go(() => {
+      this._mapLevel = this._mapLevel === "world" ? "world"
+        : (this._mapLevel === "country" ? "world" : "country");
+    }));
+    root.querySelector("#map-som")?.addEventListener("click", () => this._mapAskSommelier());
+  }
+
+  async _mapAskSommelier() {
+    const c = this._mapCountries().find((x) => x.key === this._mapCountry);
+    if (!c) return;
+    this._mapLevel = "sommelier";
+    this._mapAdviceLoading = true;
+    this._render();
+    try {
+      const res = await this._hass.connection.sendMessagePromise({
+        type: "millesime/country_advice",
+        country: c.label,
+        cellar_id: this._cellarId || undefined,
+      });
+      // Convention maison : { result } ou { error }. Les codes d'erreur sont
+      // traduits ici — « no_key » ne veut rien dire pour qui lit la carte.
+      const MSG = {
+        no_key: "Aucune clé Gemini n'est configurée : le sommelier a besoin de l'IA.",
+        empty_cellar: "Aucun vin de ce pays en cave.",
+        empty_query: "Pays non reconnu.",
+        quota: "Quota Gemini atteint pour aujourd'hui.",
+      };
+      this._mapAdvice = res?.error
+        ? { country: c.key, note: MSG[res.error] || ("Le sommelier n'a pas répondu (" + res.error + ").") }
+        : { country: c.key, ...(res?.result || {}) };
+    } catch (e) {
+      this._mapAdvice = { country: c.key, note: "Le sommelier n'a pas répondu : " + (e?.message || e) };
+    }
+    this._mapAdviceLoading = false;
+    this._render();
   }
 
   _donorSuggestions() {
@@ -9020,6 +9839,22 @@ class MillesimeCard extends HTMLElement {
 
     s.getElementById("btn-history")?.addEventListener("click", () => this._openModal("history"));
 
+    // Carte des vins : le bouton bascule, et revient à la vue d'où l'on vient.
+    // La carte n'est pas mémorisée dans localStorage : c'est une exploration,
+    // pas un mode d'affichage quotidien — on retrouve sa cave au rechargement.
+    s.getElementById("btn-map")?.addEventListener("click", () => {
+      if (this._view === "map") {
+        this._view = this._viewBeforeMap || "2d";
+      } else {
+        this._viewBeforeMap = this._view;
+        this._view = "map";
+        this._mapLevel = "world";
+        this._mapEnsureGeo();
+      }
+      this._render();
+    });
+    if (this._view === "map") this._bindMapListeners(s);
+
     // Bouton « À ouvrir » → ouvre la page modale de sélection d'occasion
     s.getElementById("btn-open-page")?.addEventListener("click", () => this._openModal("openpage"));
     s.getElementById("env-temp")?.addEventListener("click", () => {
@@ -9395,7 +10230,7 @@ const CARD_CSS = `<style>
 /* v7.1.0 : hauteur de référence UNIQUE pour les DEUX rangées du header — la
    rangée d'actions se cale sur la hauteur des pilules de compteurs. */
 .header-right { --hdrh: clamp(40px, 7.2cqi, 46px); }
-.header-stats   { display:grid; grid-template-columns:1fr 1fr 1fr 40px; gap:5px; align-items:stretch; grid-auto-rows:var(--hdrh); }
+.header-stats   { display:grid; grid-template-columns:1fr 1fr 1fr 56px 40px; gap:5px; align-items:stretch; grid-auto-rows:var(--hdrh); }
 .header-actions { display:grid; grid-template-columns:1fr 1fr 1fr 40px; gap:5px; align-items:stretch; grid-auto-rows:var(--hdrh); }
 .header-stats > *, .header-actions > * { height:var(--hdrh); box-sizing:border-box; }
 .btn-options-top, .btn-journal-top { width:40px; display:flex; align-items:center; justify-content:center; font-size:clamp(1.0em,2cqi,1.25em); }
@@ -9745,6 +10580,182 @@ const CARD_CSS = `<style>
   .btn-primary, .btn-secondary { font-size:0.72em; padding:5px; }
   .filters { padding:6px 8px; gap:6px; }
 }
+
+/* ─── v7.5.0 : vue carte ───────────────────────────────────────────────────
+   Le panneau suit la mécanique de .view3d-stage : il vit DANS .cellar, avec
+   ses marges, au lieu d'être une fenêtre posée par-dessus. C'est ce qui évite
+   la couture brutale entre l'en-tête et la carte. */
+.map-stage { background:var(--bg-1); border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+.map-stage--wait { min-height:260px; display:flex; align-items:center; justify-content:center; }
+.map-wait { display:flex; flex-direction:column; align-items:center; gap:10px; padding:28px 20px;
+  text-align:center; color:var(--muted); font-size:clamp(0.82em,1.6cqi,0.96em); }
+.map-wait-globe { font-size:2.4em; opacity:0.8; animation:mapPulse 1.8s ease-in-out infinite; }
+.map-wait-hint { font-size:0.85em; max-width:36ch; line-height:1.45; opacity:0.75; }
+@keyframes mapPulse { 0%,100% { opacity:0.45; } 50% { opacity:1; } }
+
+.map-split { display:flex; align-items:stretch; }
+.map-canvas { position:relative; flex:1 1 auto; min-width:0;
+  /* L'estuaire de la Gironde est un trou dans le polygone terrestre : il prend
+     le fond du conteneur. Un fond « mer » plutôt qu'un noir de panneau. */
+  background:#0D1419; }
+.map-canvas svg { display:block; width:100%; height:auto; }
+.map-side { flex:none; width:330px; box-sizing:border-box; padding:12px 13px;
+  border-left:1px solid var(--border); display:flex; flex-direction:column; gap:12px; }
+
+.mp-sphere  { fill:#0D1419; stroke:#1F2A30; stroke-width:1; }
+.mp-grat    { fill:none; stroke:rgba(190,170,140,0.10); stroke-width:0.6; }
+.mp-rest    { fill:#1B2026; stroke:#121820; stroke-width:0.5; }
+.mp-visited { fill:rgba(192,138,80,0.55); stroke:#E0B080; stroke-width:0.6; cursor:pointer; }
+.mp-owned   { stroke:#E8604F; stroke-width:0.7; cursor:pointer; }
+.mp-visited:hover, .mp-owned:hover { stroke:#F4E6D6; stroke-width:1.4; }
+.mp-near    { fill:#1B2026; stroke:#121820; stroke-width:0.6; }
+.mp-focus   { fill:#2A2320; stroke:#C08A50; stroke-width:1.1; }
+.mp-halo    { fill:rgba(224,176,128,0.18); stroke:rgba(224,176,128,0.45); stroke-width:0.8; }
+.mp-dot     { fill:#C0392B; stroke:#F4E6D6; stroke-width:1.2; cursor:pointer; }
+.mp-pin--approx .mp-dot { fill:rgba(192,138,80,0.9); }
+.mp-dotn    { fill:#FFF; font-size:9px; font-weight:700; text-anchor:middle;
+  pointer-events:none; paint-order:stroke; stroke:rgba(0,0,0,0.45); stroke-width:2.5px; }
+.mp-pin:hover .mp-dot { fill:#E74C3C; }
+
+.map-legend { position:absolute; left:10px; bottom:9px; display:flex; align-items:center;
+  gap:14px; flex-wrap:wrap; padding:5px 10px; border-radius:9px;
+  background:rgba(10,9,8,0.82); border:1px solid var(--border);
+  font-size:clamp(0.66em,1.25cqi,0.8em); color:var(--muted); }
+.ml-item { display:flex; align-items:center; gap:6px; }
+.ml-hint { color:#E0B080; }
+.ml-sw { width:10px; height:10px; border-radius:2px; flex:none; }
+.ml-sw--owned   { background:rgba(192,57,43,0.85); border:1px solid #E8604F; }
+.ml-sw--visited { background:rgba(192,138,80,0.6); border:1px solid #E0B080; }
+.ml-sw--pin     { border-radius:50%; background:#C0392B; border:1px solid #F4E6D6; }
+.ml-sw--halo    { border-radius:50%; background:rgba(224,176,128,0.25); border:1px solid rgba(224,176,128,0.6); }
+
+.map-kpi { display:flex; flex-direction:column; gap:1px; }
+.mk-n { font-size:clamp(1.5em,3.4cqi,2.1em); font-weight:700; color:var(--cream); line-height:1; }
+.mk-tot { font-size:0.5em; font-weight:600; color:var(--muted); }
+.mk-l { font-size:clamp(0.68em,1.3cqi,0.82em); color:var(--muted); }
+
+.map-pp { display:flex; flex-direction:column; gap:7px; }
+.pp-head, .tm-head { font-size:clamp(0.64em,1.2cqi,0.76em); font-weight:600; letter-spacing:0.12em;
+  text-transform:uppercase; color:var(--muted); }
+.tm-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+.tm-sub { letter-spacing:0; text-transform:none; font-weight:400; }
+.pp-grid { position:relative; display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
+.pp-dot { position:relative; aspect-ratio:1.9; border-radius:5px; border:0; padding:0; cursor:pointer;
+  background:#C0392B; display:flex; align-items:center; justify-content:center; }
+.pp-dot--empty { background:#2A2320; border:1px solid rgba(224,176,128,0.55); }
+.pp-ini { font-size:clamp(0.62em,1.2cqi,0.76em); font-weight:700; letter-spacing:0.06em; color:#F4E6D6; }
+.pp-ini--flag { font-size:clamp(1em,2cqi,1.25em); letter-spacing:0; line-height:1; }
+.pp-dot--empty .pp-ini { color:#E0B080; }
+.pp-dot:hover, .pp-dot:focus-visible { outline:2px solid var(--cream); outline-offset:1px; }
+/* Le tooltip s'ouvre VERS LE HAUT : vers le bas il sortait du panneau et se
+   faisait couper par l'overflow du conteneur. */
+.pp-tip { display:none; position:absolute; bottom:calc(100% + 9px); left:0; z-index:5;
+  width:200px; box-sizing:border-box; padding:9px 11px; background:#15120F;
+  border:1px solid #3A3632; border-radius:10px; box-shadow:0 10px 28px rgba(0,0,0,0.6);
+  text-align:left; flex-direction:column; gap:3px; cursor:default; pointer-events:none; }
+.pp-dot--r .pp-tip { left:auto; right:0; }
+.pp-dot:hover .pp-tip, .pp-dot:focus-visible .pp-tip { display:flex; }
+.pp-tip-name { font-size:clamp(0.8em,1.5cqi,0.95em); font-weight:700; color:#F0E4D2; }
+.pp-tip-info { font-size:clamp(0.68em,1.3cqi,0.82em); font-weight:600; color:#E0B080; }
+.pp-tip-sub  { font-size:clamp(0.66em,1.25cqi,0.8em); color:#9E9284; }
+
+.map-tm { display:flex; flex-direction:column; gap:7px; }
+.tm-box { position:relative; width:100%; aspect-ratio:100/62; }
+/* La gouttière vient d'une bordure transparente + background-clip, et JAMAIS
+   d'un « background » raccourci : le raccourci réinitialise background-clip et
+   la gouttière disparaît sans rien signaler. */
+.tm-cell { position:absolute; border-radius:7px; display:flex; flex-direction:column;
+  justify-content:center; padding:0 5px; box-sizing:border-box; overflow:hidden;
+  border:2px solid transparent; background-clip:padding-box; cursor:pointer; }
+.tm-cell--tail { background-color:#4A2A26; cursor:default; }
+.tm-name { font-size:clamp(0.7em,1.35cqi,0.92em); font-weight:600; color:#F4E6D6;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tm-n { font-size:clamp(0.64em,1.15cqi,0.8em); color:rgba(244,230,214,0.72);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+.map-crumb { display:flex; align-items:center; gap:9px; padding:9px 12px;
+  border-bottom:1px solid var(--border); background:var(--bg-2); }
+.map-back { width:28px; height:28px; flex:none; border-radius:8px; border:1px solid var(--border);
+  background:var(--bg-1); color:var(--cream); font-size:1.15em; line-height:1; cursor:pointer; }
+.map-back:hover { border-color:#C08A50; color:#E0B080; }
+.mc-path { display:flex; align-items:center; gap:7px; flex-wrap:wrap;
+  font-size:clamp(0.78em,1.5cqi,0.94em); font-weight:600; color:var(--cream); }
+.mc-path i { font-style:normal; color:var(--muted); }
+
+.map-note code { font-size:0.92em; color:#F0C850; }
+.map-note { padding:8px 10px; border-radius:9px; background:rgba(224,176,128,0.1);
+  border:1px solid rgba(224,176,128,0.3); color:#E0B080; line-height:1.45;
+  font-size:clamp(0.68em,1.3cqi,0.8em); }
+.map-list { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:3px; }
+.ml-row { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:8px;
+  padding:6px 8px; border-radius:8px; border:1px solid transparent; background:var(--bg-2);
+  color:var(--cream); text-align:left; cursor:pointer; font-size:clamp(0.72em,1.4cqi,0.88em); }
+.ml-row:hover { border-color:#C08A50; }
+.ml-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ml-meta { color:var(--muted); font-size:0.9em; }
+.ml-q { min-width:22px; text-align:right; font-weight:700; color:#E0B080; }
+.mm-btn-som { width:100%; }
+
+.map-estate { padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
+.me-head { display:flex; flex-direction:column; gap:2px; }
+.me-name { font-size:clamp(1.05em,2.4cqi,1.5em); font-weight:700; color:var(--cream); }
+.me-sub { font-size:clamp(0.7em,1.35cqi,0.84em); color:var(--muted); }
+.me-kpis { display:flex; gap:10px; flex-wrap:wrap; }
+.me-kpi { display:flex; flex-direction:column; padding:7px 11px; border-radius:9px;
+  background:var(--bg-2); border:1px solid var(--border);
+  font-size:clamp(0.66em,1.25cqi,0.78em); color:var(--muted); }
+.me-kpi b { font-size:1.6em; color:var(--cream); line-height:1.1; }
+.me-rows { display:flex; flex-direction:column; gap:4px; }
+.me-row { display:grid; grid-template-columns:58px 1fr 1fr auto; align-items:center; gap:10px;
+  padding:8px 10px; border-radius:9px; border:1px solid var(--border); background:var(--bg-2);
+  color:var(--cream); text-align:left; cursor:pointer; font-size:clamp(0.74em,1.4cqi,0.9em); }
+.me-row:hover { border-color:#C08A50; }
+.me-y { font-weight:700; color:#E0B080; }
+.me-wn, .me-ap { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.me-ap { color:var(--muted); }
+.me-q { font-weight:700; }
+
+.map-som { padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
+.ms-head { display:flex; align-items:center; gap:9px; }
+.ms-ico { font-size:1.5em; }
+.ms-t { font-size:clamp(1em,2.2cqi,1.35em); font-weight:700; color:var(--cream); }
+.ms-wait { padding:22px; text-align:center; color:var(--muted); }
+.ms-body { display:flex; flex-direction:column; gap:10px; }
+.ms-spec { padding:9px 11px; border-radius:9px; background:rgba(201,168,76,0.12);
+  border:1px solid rgba(201,168,76,0.35); color:#F0C850; line-height:1.5;
+  font-size:clamp(0.76em,1.45cqi,0.9em); }
+.ms-lab { display:block; font-size:0.78em; letter-spacing:0.1em; text-transform:uppercase;
+  color:var(--muted); margin-bottom:3px; }
+.ms-pick { padding:10px 12px; border-radius:10px; background:var(--bg-2);
+  border:1px solid var(--border); display:flex; flex-direction:column; gap:3px; }
+.ms-pn { font-size:clamp(0.86em,1.65cqi,1.02em); font-weight:700; color:var(--cream); }
+.ms-pn i { font-style:normal; color:#E0B080; }
+.ms-pw { font-size:clamp(0.74em,1.4cqi,0.88em); line-height:1.5; color:var(--muted); }
+.ms-pp { font-size:clamp(0.72em,1.35cqi,0.85em); color:#E0B080; }
+.ms-note { font-size:clamp(0.72em,1.35cqi,0.85em); color:var(--muted); line-height:1.5; }
+
+/* Le bouton 🌍 prend place dans la ligne des STATISTIQUES, pas dans celle des
+   actions : à 393 px, une cinquième action tronquait « Sommelier ». */
+.btn-map-top { width:56px; display:flex; align-items:center; justify-content:center;
+  font-size:clamp(1.5em,3.1cqi,1.9em); }
+.btn-map-top.on { background:rgba(192,57,43,0.22); box-shadow:inset 0 0 0 2px #C9A84C; }
+
+@container mm (max-width: 760px) {
+  .map-split { flex-direction:column; }
+  .map-side { width:100%; border-left:0; border-top:1px solid var(--border); }
+  .pp-grid { grid-template-columns:repeat(6,1fr); }
+  .pp-dot--r .pp-tip { left:0; right:auto; }
+  .pp-tip { width:190px; }
+}
+@container mm (max-width: 560px) {
+  .header-stats { grid-template-columns:1fr 1fr 1fr 46px 40px; }
+  .btn-map-top { width:46px; font-size:clamp(1.25em,5.2cqi,1.5em); }
+  .map-legend { position:static; border-radius:0; border:0; border-top:1px solid var(--border); }
+  .pp-grid { grid-template-columns:repeat(5,1fr); }
+  .me-row { grid-template-columns:48px 1fr auto; }
+  .me-ap { display:none; }
+}
+
 /* Transitions douces : l'en-tête, les filtres et les boutons grandissent en
    continu avec la largeur de la carte via clamp(em, …cqi, em) sur les règles de
    base — plus de palier-saut « large », et les bornes em respectent font_size. */

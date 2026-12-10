@@ -298,6 +298,20 @@ delete_tasting:
       description: ID de l'entrée du journal
       required: true
 
+update_geo_library:
+  name: Mettre à jour les coordonnées
+  description: >-
+    Demande à Gemini les coordonnées des châteaux, appellations, régions et pays
+    présents dans la cave, et les range dans la bibliothèque locale (v7.5.0).
+    Les clés déjà connues ne sont pas redemandées.
+  fields:
+    refresh_all:
+      description: "true pour re-géocoder même les clés déjà connues (défaut : false)"
+      example: false
+    limit:
+      description: "Nombre maximal de clés traitées en une fois (défaut : 400)"
+      example: 400
+
 refresh_wines:
   name: Rafraîchir les fiches
   description: >
@@ -369,6 +383,15 @@ add_wine:
     drink_until:
       description: Fin de la fenêtre d'apogée
       example: "2030"
+    provenance_type:
+      description: "Provenance (v7.5.0) : store, caviste, domaine, foire, online, gift, heritage, other"
+      example: "caviste"
+    provenance:
+      description: "Détail de la provenance (enseigne, caviste, foire…). Pour un cadeau, utiliser gifted_by à la place."
+      example: "Caves du Marché, Bordeaux"
+    gifted_by:
+      description: "Nom du donateur, quand la bouteille a été reçue en cadeau"
+      example: "Oncle Bernard"
 
 update_wine:
   name: Modifier un vin
@@ -391,6 +414,15 @@ update_wine:
       description: Appellation
     price:
       description: Prix en euros
+    provenance_type:
+      description: "Provenance (v7.5.0) : store, caviste, domaine, foire, online, gift, heritage, other"
+      example: "caviste"
+    provenance:
+      description: "Détail de la provenance (enseigne, caviste, foire…). Pour un cadeau, utiliser gifted_by à la place."
+      example: "Caves du Marché, Bordeaux"
+    gifted_by:
+      description: "Nom du donateur, quand la bouteille a été reçue en cadeau"
+      example: "Oncle Bernard"
 
 remove_wine:
   name: Retirer un vin
