@@ -1607,6 +1607,7 @@ class MillesimeCard extends HTMLElement {
     });
     return {
       cellar, cellars, wines,
+      all_wines:   raw?.wines || [],
       tasting_log: raw?.tasting_log || [],
       exit_log:    raw?.exit_log    || [],
       ai_usage:    raw?.ai_usage    || null,
@@ -5069,11 +5070,33 @@ class MillesimeCard extends HTMLElement {
     if (this._lp3Timer) { clearTimeout(this._lp3Timer); this._lp3Timer = null; }
   }
 
-  _locateBottle(wine) {
-    const slot = (wine.slots || [])[0];
-    this._closeModal();
-    this._selected = wine.id;
-    this._render();
+  async _locateBottle(wine) {
+    const activeRackIds = new Set((this._data?.cellar?.racks || []).map(r => r.id));
+    const activeSlot = (wine.slots || []).find(s => activeRackIds.has(s.rack_id));
+    const firstSlot = (wine.slots || [])[0];
+    let targetLabel = "";
+    if (!activeSlot && firstSlot) {
+      const targetRack = this._findRack(firstSlot.rack_id);
+      if (this._config?.cellar_id || !targetRack?._cellarId) {
+        // Carte épinglée sur une autre cave : on ouvre directement la fiche
+        this._openModal("detail", { wine });
+        this._showToast("info", `📍 ${this._slotLabel(firstSlot)}`);
+        return;
+      }
+      this._closeModal();
+      this._bulkMode = false;
+      this._bulkSel?.clear();
+      this._cellarId = targetRack._cellarId;
+      try { localStorage.setItem("millesime-cellar", targetRack._cellarId); } catch (e) {}
+      this._selected = wine.id;
+      targetLabel = targetRack._cellarName ? ` (${targetRack._cellarName})` : "";
+      await this._fetchData();
+    } else {
+      this._closeModal();
+      this._selected = wine.id;
+      this._render();
+    }
+    const slot = activeSlot || firstSlot;
     // Défilement vers la bouteille (utile en 2D / pastilles ; en 3D le halo suffit)
     setTimeout(() => {
       const sel = slot
@@ -5084,7 +5107,7 @@ class MillesimeCard extends HTMLElement {
         sel.classList.add("bottle-flash");
         setTimeout(() => sel.classList.remove("bottle-flash"), 2000);
       }
-      this._showToast("info", `${wine.name || "Vin"} mis en valeur — touchez ailleurs pour revenir`);
+      this._showToast("info", `${wine.name || "Vin"}${targetLabel} mis en valeur — touchez ailleurs pour revenir`);
     }, 160);
   }
 
@@ -7465,17 +7488,54 @@ class MillesimeCard extends HTMLElement {
     return score;
   }
 
+  _accIsAllCellars() {
+    return (this._data?.cellars || []).length > 1 && (this._accScope || "all") === "all";
+  }
+
+  _accWines() {
+    if (this._accIsAllCellars()) return this._data?.all_wines || this._data?.wines || [];
+    return this._data?.wines || [];
+  }
+
+  _accCellarIdParam() {
+    return this._accIsAllCellars() ? "*" : (this._cellarId || null);
+  }
+
+  _wineCellarNames(w) {
+    const names = [];
+    for (const s of (w?.slots || [])) {
+      const r = this._findRack(s.rack_id);
+      if (r?._cellarName && !names.includes(r._cellarName)) names.push(r._cellarName);
+    }
+    return names;
+  }
+
+  _accEmptyMsg() {
+    return this._accIsAllCellars()
+      ? "Vos caves sont vides : ajoutez des bouteilles avant de demander un accord."
+      : "Cette cave est vide : ajoutez des bouteilles avant de demander un accord.";
+  }
+
   _accordsHTML() {
     // v7.0.0 : deux modes — « Un plat » (bibliothèque locale + IA auto) et
     // « Menu complet » (3 services, l'IA choisit 1-2 bouteilles DE LA CAVE)
     const fams = Object.keys(FOOD_LIBRARY);
     const famOpts = fams.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join("");
     const mode = this._accMode || "dish";
+    const cellars = this._data?.cellars || [];
+    const hasMulti = cellars.length > 1;
+    const scope = this._accScope || "all";
+    const cellarName = this._data?.cellar?.name || "Cette cave";
     return `
       <div class="seg3 seg3--sub acc-mode" id="acc-mode">
         <button type="button" class="seg3-btn ${mode === "dish" ? "active" : ""}" data-mode="dish">🍽️<span class="seg3-lbl">Un plat</span></button>
         <button type="button" class="seg3-btn ${mode === "menu" ? "active" : ""}" data-mode="menu">🍷<span class="seg3-lbl">Menu complet</span></button>
       </div>
+      ${hasMulti ? `
+      <div class="acc-scope" id="acc-scope">
+        <button type="button" class="acc-scope-btn ${scope === "all" ? "active" : ""}" data-scope="all">🏛️ Toutes les caves</button>
+        <button type="button" class="acc-scope-btn ${scope === "cellar" ? "active" : ""}" data-scope="cellar">📍 ${esc(cellarName)}</button>
+      </div>` : ""}
       <div class="acc-pane" id="acc-pane-dish" style="display:${mode === "dish" ? "block" : "none"}">
         <div class="acc-hint">🍽️ <b>${FOOD_COUNT} plats référencés</b> — tapez un plat, ou parcourez les catégories : l'app propose les bouteilles de votre cave qui s'accordent le mieux.</div>
         <div class="acc-searchwrap">
@@ -7528,7 +7588,7 @@ class MillesimeCard extends HTMLElement {
 
   // Rendu d'une liste de résultats d'accords (commun local + IA)
   _renderAccordsResults(list, items, { approx = false, ai = false } = {}) {
-    const wines = this._data?.wines || [];
+    const wines = this._accWines();
     if (!items.length) {
       list.innerHTML = `<div class="acc-empty">Aucune bouteille adaptée dans votre cave pour ce plat.</div>`;
       return;
@@ -7538,9 +7598,13 @@ class MillesimeCard extends HTMLElement {
                       : s >= 4  ? `<span class="acc-badge acc-ok">bon</span>` : `<span class="acc-badge acc-low">proche</span>`;
     const head = ai ? `<div class="acc-aibadge">✨ Sélection IA selon votre cave</div>`
               : approx ? `<div class="acc-approx">Aucun accord parfait en local — voici les plus proches :</div>` : "";
+    const showCellar = this._accIsAllCellars();
     list.innerHTML = head + `<div class="vlist">${items.map(x => {
       const reason = x.reason ? `<div class="acc-reason">${esc(x.reason)}</div>` : "";
-      return this._miniWineRow(x.w, ai ? "" : badge(x.s)) + reason;
+      const cnames = showCellar ? this._wineCellarNames(x.w) : [];
+      const cellarTag = cnames.length ? `<span class="acc-cellar">🏛️ ${esc(cnames.join(", "))}</span>` : "";
+      const extra = cellarTag + (ai ? "" : badge(x.s));
+      return this._miniWineRow(x.w, extra) + reason;
     }).join("")}</div>`;
     list.querySelectorAll(".ap-wine[data-wine]").forEach((row) =>
       row.addEventListener("click", () => {
@@ -7552,7 +7616,7 @@ class MillesimeCard extends HTMLElement {
 
   // Matching local pour un profil de plat → bouteilles scorées
   _localMatch(dish) {
-    const wines = this._data?.wines || [];
+    const wines = this._accWines();
     const scored = wines.map(w => ({ w, s: this._matchScore(w, dish) })).sort((a, b) => b.s - a.s);
     const strong = scored.filter(x => x.s >= 4);
     if (strong.length) return { items: strong.slice(0, 30), approx: false };
@@ -7566,6 +7630,11 @@ class MillesimeCard extends HTMLElement {
   //    l'IA le remplace silencieusement quand elle répond. En cas d'absence de
   //    clé, on mémorise (this._noKey) pour ne plus re-tenter dans la session.
   async _aiPairing(dish, list, { keepLocal = false } = {}) {
+    const wines = this._accWines();
+    if (!wines.length) {
+      if (!keepLocal && list) list.innerHTML = `<div class="acc-empty">${this._accEmptyMsg()}</div>`;
+      return;
+    }
     let hint = null;
     if (keepLocal) {
       hint = document.createElement("div");
@@ -7576,13 +7645,16 @@ class MillesimeCard extends HTMLElement {
       list.innerHTML = `<div class="acc-loading"><span class="mm-spinner"></span> L'IA choisit dans votre cave…</div>`;
     }
     try {
-      const res = await this._hass.connection.sendMessagePromise({ type: "millesime/pair_food", dish });
-      const wines = this._data?.wines || [];
+      const res = await this._hass.connection.sendMessagePromise({
+        type: "millesime/pair_food", dish, cellar_id: this._accCellarIdParam() });
       if (res?.error) {
         if (res.error === "no_key") this._noKey = true;      // plus d'auto-IA cette session
         hint?.remove();
-        if (!keepLocal)
-          list.innerHTML = `<div class="acc-empty">IA indisponible (${esc(res.error)}). Réessayez plus tard.</div>`;
+        if (!keepLocal) {
+          list.innerHTML = res.error === "empty_cellar"
+            ? `<div class="acc-empty">${this._accEmptyMsg()}</div>`
+            : `<div class="acc-empty">IA indisponible (${esc(res.error)}). Réessayez plus tard.</div>`;
+        }
         return;
       }
       const items = (res?.results || [])
@@ -7959,6 +8031,10 @@ class MillesimeCard extends HTMLElement {
     // sans clé, le bouton ✨ manuel reste disponible comme avant.
     const runDish = (dish, label, { fromText = false } = {}) => {
       if (!list) return;
+      if (!this._accWines().length) {
+        list.innerHTML = `<div class="acc-empty">${this._accEmptyMsg()}</div>`;
+        return;
+      }
       // Plat inconnu de la table locale → on passe directement à l'IA
       if (fromText && dish.unknown) { this._aiPairing(label, list); return; }
       const { items, approx } = this._localMatch(dish);
@@ -7995,6 +8071,28 @@ class MillesimeCard extends HTMLElement {
       })
     );
 
+    // ── Périmètre multi-caves (Toutes les caves / Cave active) ──
+    box.querySelectorAll("#acc-scope .acc-scope-btn").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.scope;
+        if (!next || next === (this._accScope || "all")) return;
+        this._accScope = next;
+        box.querySelectorAll("#acc-scope .acc-scope-btn").forEach(b => b.classList.toggle("active", b === btn));
+        const menuRes = box.querySelector("#acc-menu-result");
+        if (menuRes) menuRes.innerHTML = "";
+        if (!list) return;
+        const txt = (search?.value || "").trim();
+        if (txt && list.innerHTML) {
+          doSearch();
+        } else if (selFam?.value && selCat?.value && selDish?.value && list.innerHTML) {
+          const dish = FOOD_LIBRARY[selFam.value]?.[selCat.value]?.[selDish.value];
+          if (dish) runDish(dish, selDish.value);
+        } else {
+          list.innerHTML = "";
+        }
+      })
+    );
+
     // ── Menu complet : l'IA choisit 1-2 bouteilles de la cave active ──
     box.querySelector("#menu-go")?.addEventListener("click", async () => {
       const val = (id) => (box.querySelector("#" + id)?.value || "").trim();
@@ -8004,9 +8102,9 @@ class MillesimeCard extends HTMLElement {
         if (result) result.innerHTML = `<div class="acc-empty">Renseignez au moins un service du repas.</div>`;
         return;
       }
-      const wines = this._data?.wines || [];
+      const wines = this._accWines();
       if (!wines.length) {
-        if (result) result.innerHTML = `<div class="acc-empty">Cette cave est vide : ajoutez des bouteilles avant de demander un accord.</div>`;
+        if (result) result.innerHTML = `<div class="acc-empty">${this._accEmptyMsg()}</div>`;
         return;
       }
       const est = this._estimateTokens(JSON.stringify(
@@ -8016,7 +8114,7 @@ class MillesimeCard extends HTMLElement {
       try {
         prog.step(1);
         const req = this._hass.connection.sendMessagePromise({
-          type: "millesime/pair_menu", ...menu, cellar_id: this._cellarId || null });
+          type: "millesime/pair_menu", ...menu, cellar_id: this._accCellarIdParam() });
         prog.step(2);
         const res = await req;
         if (res?.error) {
@@ -8037,13 +8135,17 @@ class MillesimeCard extends HTMLElement {
         }
         prog.done(res.usage);
         if (result) {
+          const showCellar = this._accIsAllCellars();
           result.innerHTML = choices.map(({ w, covers, reason }) => {
             const t = WINE_TYPES[w.type] || WINE_TYPES.red;
+            const cnames = showCellar ? this._wineCellarNames(w) : [];
+            const cellarTag = cnames.length ? `<span class="acc-cellar">🏛️ ${esc(cnames.join(", "))}</span>` : "";
             return `
               <div class="menu-choice">
                 <div class="menu-choice-head">
                   <span class="rk-dot" style="background:${t.color}"></span>
                   <b>${esc(w.name || "Sans nom")}</b>${w.vintage ? ` <i>${esc(w.vintage)}</i>` : ""}
+                  ${cellarTag}
                   ${covers ? `<span class="menu-covers">${esc(covers)}</span>` : ""}
                 </div>
                 ${reason ? `<div class="menu-choice-reason">${esc(reason)}</div>` : ""}
@@ -10132,7 +10234,7 @@ class MillesimeCard extends HTMLElement {
 
 // ── Utilitaires ────────────────────────────────────────────────────────────────
 
-const DEFAULT_DATA = () => ({ cellar: { id: "main", name: "Millésime", racks: [] }, cellars: [{ id: "main", name: "Millésime", racks: [] }], wines: [], tasting_log: [], exit_log: [] });
+const DEFAULT_DATA = () => ({ cellar: { id: "main", name: "Millésime", racks: [] }, cellars: [{ id: "main", name: "Millésime", racks: [] }], wines: [], all_wines: [], tasting_log: [], exit_log: [] });
 
 function _drow(label, value) {
   if (!value) return "";
@@ -11147,6 +11249,10 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .aroma-legend { font-size:0.66em; color:var(--mm-muted); text-align:center; margin-top:5px; line-height:1.35; }
 /* Accords v7 : modes + menu complet */
 .acc-mode, .som-mode { margin-bottom:12px; }
+.acc-scope { display:flex; gap:6px; margin-bottom:10px; }
+.acc-scope-btn { flex:1; padding:6px 10px; border-radius:8px; border:1px solid var(--mm-border); background:var(--mm-bg2); color:var(--mm-muted); font-size:0.78em; font-weight:600; cursor:pointer; font-family:inherit; transition:all .15s; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.acc-scope-btn.active { border-color:#C9A84C; background:rgba(201,168,76,0.16); color:#C9A84C; }
+.acc-cellar { font-size:0.7em; padding:1px 6px; border-radius:999px; background:rgba(201,168,76,0.14); color:#C9A84C; border:1px solid rgba(201,168,76,0.32); white-space:nowrap; }
 .acc-ai-hint { display:flex; align-items:center; gap:8px; padding:9px 4px 2px; color:var(--mm-muted); font-size:0.8em; }
 .acc-menu-fields { display:flex; flex-direction:column; gap:4px; margin-bottom:10px; }
 .acc-menu-lbl { font-size:0.72em; color:var(--mm-muted); font-weight:600; margin-top:6px; }
