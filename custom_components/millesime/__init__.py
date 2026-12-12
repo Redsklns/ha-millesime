@@ -1940,28 +1940,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # ── WebSocket : accords mets/vin par IA ───────────────────────────────────
 
-    @websocket_api.websocket_command({
-        vol.Required("type"): "millesime/pair_food",
-        vol.Required("dish"): str,
-    })
-    @websocket_api.async_response
-    async def ws_pair_food(hass: HomeAssistant, connection, msg: dict) -> None:
-        gkey = hass.data[DOMAIN][entry.entry_id]["gemini_key"]
-        if not gkey:
-            connection.send_result(msg["id"], {"results": [], "error": ERR_INVALID_KEY})
-            return
-        d = await hass.async_add_executor_job(_load, hass)
-        wines = d.get("wines", [])
-        results, err = await _gemini_pair_food(hass, msg["dish"], wines, gkey)
-        connection.send_result(msg["id"], {"results": results, "error": err})
-
-    websocket_api.async_register_command(hass, ws_pair_food)
-
-    # ── WebSockets sommelier IA : accord menu, audit, opportunité (v7.0.0),
-    #    envie du moment (v7.0.1) ────────────────────────────────────────────
     def _wines_of_cellar(d: dict, cellar_id: str | None) -> list[dict]:
         """Vins de la cave donnée (mêmes règles que la projection de la carte :
-        slots dans les casiers de la cave, ou vins jamais placés)."""
+        slots dans les casiers de la cave, ou vins jamais placés).
+        cellar_id == '*' retourne l'ensemble des vins de toutes les caves."""
+        if cellar_id == "*":
+            return list(d.get("wines", []))
         cellar = _cellar(d, cellar_id)
         rack_ids = {r["id"] for r in cellar.get("racks", [])}
         out = []
@@ -1970,6 +1954,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if not slots or any(s.get("rack_id") in rack_ids for s in slots):
                 out.append(w)
         return out
+
+    @websocket_api.websocket_command({
+        vol.Required("type"): "millesime/pair_food",
+        vol.Required("dish"): str,
+        vol.Optional("cellar_id"): vol.Any(str, None),
+    })
+    @websocket_api.async_response
+    async def ws_pair_food(hass: HomeAssistant, connection, msg: dict) -> None:
+        gkey = hass.data[DOMAIN][entry.entry_id]["gemini_key"]
+        if not gkey:
+            connection.send_result(msg["id"], {"results": [], "error": ERR_INVALID_KEY})
+            return
+        d = await hass.async_add_executor_job(_load, hass)
+        cid = msg.get("cellar_id")
+        wines = _wines_of_cellar(d, cid) if cid else list(d.get("wines", []))
+        if not wines:
+            connection.send_result(msg["id"], {"results": [], "error": "empty_cellar"})
+            return
+        results, err = await _gemini_pair_food(hass, msg["dish"], wines, gkey)
+        connection.send_result(msg["id"], {"results": results, "error": err})
+
+    websocket_api.async_register_command(hass, ws_pair_food)
+
+    # ── WebSockets sommelier IA : accord menu, audit, opportunité (v7.0.0),
+    #    envie du moment (v7.0.1) ────────────────────────────────────────────
 
     def _gemini_key() -> str:
         return hass.data[DOMAIN][entry.entry_id].get("gemini_key", "")
