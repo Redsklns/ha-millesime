@@ -38,7 +38,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "7.5.0"
+VERSION   = "7.6.0"
 _SAVE_LOCK = threading.Lock()
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
@@ -353,10 +353,62 @@ def _all_racks(d: dict) -> list[dict]:
     return [r for c in _cellars(d) for r in c.get("racks", [])]
 
 
+def _rack_depth(rk: dict) -> int:
+    """Rangées en profondeur : 1, ou 2 pour une clayette profonde (v7.6.0)."""
+    try:
+        return max(1, min(2, int(rk.get("depth", 1) or 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+X_ROWS_MIN, X_ROWS_MAX = 1, 6
+
+
+def _x_per(rows: int) -> int:
+    """Bouteilles d'un compartiment : une pile de `rows` rangs."""
+    return rows * (rows + 1) // 2
+
+
+def _rack_xrows(rk: dict) -> int:
+    """Taille d'un casier en X : le nombre de rangs d'un compartiment (v7.6.0).
+
+    Un cube barré d'une croix n'a qu'une taille. Ses quatre compartiments sont
+    le même triangle tourné d'un quart de tour : ils tiennent tous autant de
+    bouteilles, et ce nombre découle du diamètre d'une 75 cl rapporté au côté du
+    cube. D'où les tailles du commerce : 4, 12, 24, 40, 60, 84.
+    """
+    raw = rk.get("xrows")
+    if raw is not None:
+        try:
+            return max(X_ROWS_MIN, min(X_ROWS_MAX, int(raw)))
+        except (TypeError, ValueError):
+            return 3
+    # Casiers créés avec la saisie des quatre capacités (7.6.0 de développement)
+    caps = rk.get("xcaps")
+    if not caps:
+        return 3                      # le cube de 24, le plus répandu
+    biggest = 0
+    for v in caps[:4]:
+        try:
+            biggest = max(biggest, int(v))
+        except (TypeError, ValueError):
+            pass
+    for k in range(X_ROWS_MIN, X_ROWS_MAX + 1):
+        if _x_per(k) >= biggest:
+            return k
+    return X_ROWS_MAX
+
+
 def _rack_capacity(rk: dict) -> int:
-    """Capacité d'un casier : colonnes × étagères × niveaux (superposition)."""
+    """Capacité d'un casier.
+
+    Casier en X : quatre compartiments identiques, il n'a ni colonne ni étagère.
+    Sinon : colonnes × étagères × niveaux (superposition) × profondeur.
+    """
+    if rk.get("layout") == "x_rack":
+        return 4 * _x_per(_rack_xrows(rk))
     levels = max(1, min(4, int(rk.get("levels", 1) or 1)))
-    return rk.get("columns", 8) * rk.get("shelves", 2) * levels
+    return rk.get("columns", 8) * rk.get("shelves", 2) * levels * _rack_depth(rk)
 
 
 def _slot_taken(d: dict, rack_id: str, slot: int,
@@ -2181,6 +2233,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         v = call.data.get("style")
         return {k: v[k] for k in _STYLE_KEYS if k in v} if isinstance(v, dict) else None
 
+    def _call_xrows(call: ServiceCall) -> int:
+        """Taille du cube : 1 à 6 rangs par compartiment."""
+        return _rack_xrows({"xrows": call.data.get("xrows")})
+
+    def _call_depth(call: ServiceCall) -> int:
+        """Profondeur demandée : 1 ou 2. Au-delà, une clayette ne tient plus."""
+        try:
+            return max(1, min(2, int(call.data.get("depth", 1))))
+        except (TypeError, ValueError):
+            return 1
+
     def _call_levels(call: ServiceCall, layout: str) -> int:
         """Niveaux de superposition : 1 à 4, uniquement pour la disposition « stacked »."""
         if layout != "stacked":
@@ -2197,14 +2260,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         shelves = int(call.data.get("shelves", call.data.get("rows", 2)))
         layout = call.data.get("layout", "side_by_side")
         levels = _call_levels(call, layout)
+        depth = _call_depth(call)
         rack = {
             "id":      _uid(),
             "name":    call.data.get("name", f"Casier {len(cellar['racks']) + 1}"),
-            "columns": cols, "shelves": shelves, "levels": levels,
-            "slots":   cols * shelves * levels,
+            "columns": cols, "shelves": shelves, "levels": levels, "depth": depth,
             "layout":  layout,
             "orientation": call.data.get("orientation", "punt"),
         }
+        if layout == "x_rack":
+            rack["xrows"] = _call_xrows(call)
+        rack["slots"] = _rack_capacity(rack)
         style = _rack_style(call)
         if style:
             rack["style"] = style
@@ -2239,6 +2305,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         f["levels"] = max(1, min(4, int(call.data.get("levels", f.get("levels", 2)))))
                     except (TypeError, ValueError):
                         f["levels"] = max(1, min(4, int(f.get("levels", 2) or 2)))
+            if "depth" in call.data:
+                f["depth"] = _call_depth(call)
+            if "xrows" in call.data or f.get("layout") == "x_rack":
+                if f.get("layout") == "x_rack":
+                    f["xrows"] = _call_xrows(call) if "xrows" in call.data else _rack_xrows(f)
+                    f.pop("xcaps", None)
+                else:
+                    f.pop("xrows", None)
+                    f.pop("xcaps", None)
             if "style" in call.data:
                 style = _rack_style(call)
                 if style:

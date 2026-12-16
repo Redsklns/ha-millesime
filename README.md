@@ -17,7 +17,9 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Trois vues** au choix : 🍾 Bouteilles 2D, ⠿ Pastilles, 🧊 **Scène 3D** (WebGL/Three.js) — sélecteur dans ⚙️ Options, mémorisé par appareil
 - **Rendu 3D réaliste** : bouteilles modelées par forme (bordelaise, bourguignonne, champenoise avec muselet et bouchon champignon, flûte d'Alsace, ligérienne) — **silhouette choisie sur la fiche ou déduite de la région**, et **dimensions réelles 75 cl par forme** (une flûte d'Alsace 360×⌀60 est réellement plus longue et plus fine qu'une champenoise 310×⌀88, et déborde de la clayette comme en vraie cave) — verre teinté transparent laissant voir la robe du vin, étiquette nominative sur chaque bouteille, ombres de contact douces
 - **Casiers configurables** : meuble complet avec étagères internes, 5 essences de bois (chêne, noyer, merisier, grisé, wengé) ou structure en **fer forgé**, montants, pieds, croisillons et toit optionnels
-- **Dispositions** : côte à côte, tête-bêche, semi-couché, superposition (2 à 4 niveaux **empilés en pyramide**, comme en vraie cave)
+- **Dispositions** : côte à côte, tête-bêche, tête-bêche alterné, quinconce, semi-couché, superposition (2 à 4 niveaux **empilés en pyramide**, comme en vraie cave), et **casier en X**
+- **Rangement en profondeur** : clayette profonde où une bouteille se loge derrière l'autre, tête-bêche — capacité doublée, et chaque emplacement indique son rang
+- **Casier en X** : cube barré d'une croix, quatre compartiments triangulaires, bouteilles vues par le bout et **empilées comme dans le vrai meuble** — 4, 12, 24, 40, 60 ou 84 bouteilles
 - **Espacement des clayettes réglable** ↕️ (60–180 %, vue 3D) : slider dans ⚙️ Options → Mode d'affichage, appliqué en direct
 - **Glisser-déposer** (souris ET tactile) : déplacer une bouteille sur une case vide, ou la **permuter** avec une bouteille déjà en place — fonctionne même cave pleine
 - **Responsive par largeur de carte** (container queries) : la carte s'adapte à sa colonne, pas à l'écran — utilisable en pleine largeur, demi-colonne ou panneau latéral
@@ -50,7 +52,8 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Carte du monde de la cave** : les pays dont vous possédez des bouteilles sont colorés par densité, ceux que vous avez bus sans qu'il en reste sont signalés à part. Compteur « pays en cave sur pays du monde »
 - **Passeport** : une pastille par pays, drapeau à l'appui, pleine quand il reste des bouteilles, creuse quand il ne reste que le souvenir — survol pour le détail
 - **Répartition de la cave** en treemap : surface proportionnelle au nombre de bouteilles, un coup d'œil suffit à voir ce qui domine
-- **Vue pays** : le territoire cadré sur lui-même, avec une punaise par domaine — pleine si le château est localisé précisément, en halo si la position est approchée
+- **Vue pays** : le territoire cadré sur lui-même, une punaise par appellation, et la liste des **régions viticoles** à côté
+- **Vue région** : zoom sur la région, chaque appellation **nommée** sur la carte — les étiquettes s'écartent d'elles-mêmes pour ne pas se chevaucher — et les domaines de la région en regard
 - **Vue domaine** : les millésimes que vous en possédez, et la valeur correspondante
 - **Sommelier du pays** : la spécialité viticole du pays et 2 à 3 bouteilles à ouvrir parmi les vôtres
 - **Coordonnées par Gemini** : une bibliothèque locale de châteaux, appellations, régions et pays, remplie à la demande (service `update_geo_library` ou case à cocher dans ♻️ Compléter les fiches). Une clé déjà connue n'est jamais redemandée, et toute coordonnée aberrante est écartée
@@ -142,6 +145,22 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 ## 📝 Changelog
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
+
+### [7.6.0] — 2026-12
+L'étage qui manquait entre un pays et un château.
+
+- ✨ **Vue par région viticole** — la carte descend désormais Monde › Pays › **Région** › Domaine. Cliquez Bordeaux dans la liste d'un pays : la carte se recentre sur ses appellations, chacune **nommée** à côté de sa punaise, et les domaines de la région s'affichent en regard avec leur appellation. C'était l'étage prévu dès la maquette, resté sur le carreau en 7.5.0
+- ✨ **Régions déduites de l'appellation** — un vin saisi « Pauillac » sans région est rangé sous Bordeaux tout seul, grâce au référentiel des 1158 appellations déjà embarqué. Rien à ressaisir
+- 🔧 **Punaises par appellation au niveau pays** — trois châteaux du même village se superposaient au pixel près à l'échelle d'un pays. Les punaises regroupent maintenant par appellation, et le détail par domaine se lit un étage plus bas
+- 🔧 **Étiquettes qui s'évitent** — dans le Médoc, les appellations sont à quelques kilomètres : posées toutes du même côté, les étiquettes se chevauchaient et passaient sur les punaises voisines. Chacune essaie quatre positions et prend la première libre
+- 🔧 Le retour remonte d'un seul étage à la fois, et le fil d'Ariane montre les trois niveaux
+- ✨ **Rangement sur deux rangées de profondeur** — une clayette profonde accueille une bouteille derrière l'autre, nichées tête-bêche. La capacité double, et chaque emplacement dit son rang : celle du fond ne se sort pas sans bouger celle de devant, autant que la carte le dise. Les casiers existants sont inchangés
+- ✨ **Casier en X** (demandé par gerardsamara) — le cube barré d'une croix, avec ses quatre compartiments triangulaires. Ni colonne ni étagère : un cube n'a qu'une taille, et ses quatre compartiments sont le même triangle tourné d'un quart de tour, donc ils tiennent tous autant de bouteilles. Vous choisissez simplement la taille du cube — 4, 12, 24, 40, 60 ou 84 bouteilles. Dans chaque compartiment, les bouteilles forment une pyramide dont la base est contre la paroi extérieure, sur un réseau aligné à 45° sur les bras du X — géométrie relevée au pixel sur la photo d'un casier plein : chaque bouteille se cale dans le V des deux du dessous et les touche, sans toucher ses voisines du même rang. Et la pile tombe : elle repose au sol en bas, se plaque contre la paroi sur les côtés, et décroche de la paroi en haut pour se coincer entre les obliques. Le remplissage suit la même règle — les bouteilles se rangent toujours les unes sur les autres, à partir du point bas du compartiment, jamais une bouteille en l'air avec un trou dessous. Vues par le bout, comme dans le meuble réel, en 2D comme en 3D
+- ✨ **Déplacer plusieurs bouteilles d'une cave à l'autre** (demandé par fafane84) — il tient une « zone de stockage » tampon à côté de sa cave rangée et déplaçait ses bouteilles une par une. La sélection multiple savait vendre et retirer ; elle sait maintenant **déplacer**. On choisit le casier d'arrivée dans n'importe quelle cave — chacun annonce ses places libres — et tout part d'un coup
+- 🔧 **Un vin présent dans deux caves ne se déplace plus de travers** — la carte ne travaille que sur la cave affichée et raccourcit la liste des emplacements de chaque vin. Dès qu'un vin avait une bouteille dans chaque cave, la position dans cette liste n'était plus l'index connu du backend : déplacer, modifier ou retirer agissait sur **l'autre bouteille**. L'index réel est désormais conservé jusqu'au bout
+- 🔧 **Les emplacements occupés d'une autre cave ne passent plus pour libres** — le sélecteur d'emplacement ne comptait que les bouteilles de la cave affichée : un casier plein d'une autre cave s'affichait disponible, et le déplacement échouait à la validation. L'occupation est maintenant lue sur toutes les caves
+- 🔧 **Déplacer le contenu d'un casier, toutes caves** — la destination ne listait que la cave courante, et sa capacité était estimée en colonnes × étagères, sans tenir compte de la superposition, de la profondeur ni du casier en X : elle annonçait des places qui n'existaient pas
+- 🔧 **Casiers verrouillés : la place des icônes revient aux bouteilles** — les boutons ⚙ 📦 ✕ disparaissaient déjà, mais leur colonne restait réservée, gouttière comprise. Elle est maintenant rendue au casier : une trentaine de pixels sur un casier pleine largeur, et des bouteilles d'autant plus grandes, en 2D, en pastilles comme en 3D
 
 ### [7.5.0] — 2026-12
 La cave sur une carte, et d'où viennent les bouteilles.

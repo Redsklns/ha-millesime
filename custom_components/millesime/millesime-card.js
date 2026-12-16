@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.5.0";
+const MILLESIME_CARD_VERSION = "7.6.0";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -239,6 +239,191 @@ function mmSpherePath(proj) {
   for (let lat = -90; lat <= 90; lat += 2) pts.push(proj.pt(-180, lat));
   for (let lat = 90; lat >= -90; lat -= 2) pts.push(proj.pt(180, lat));
   return "M" + pts.map((p) => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L") + "Z";
+}
+
+// Placement des étiquettes d'appellation. Dans le Médoc, les appellations sont
+// à quelques kilomètres les unes des autres : posées toutes à droite de leur
+// punaise, les étiquettes se chevauchent et passent sur les punaises voisines.
+// On essaie quatre positions par étiquette, dans l'ordre, et on garde la
+// première qui ne heurte ni une étiquette déjà posée ni une punaise.
+function mmPlaceLabels(pins, W, H) {
+  const CH = 5.7, LH = 13;              // largeur d'un caractère, hauteur de ligne
+  const placed = [];
+  const hits = (box) => {
+    for (const b of placed) {
+      if (box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0) return true;
+    }
+    for (const p of pins) {
+      if (p === box.pin) continue;
+      if (box.x0 < p.x + p.r && box.x1 > p.x - p.r &&
+          box.y0 < p.y + p.r && box.y1 > p.y - p.r) return true;
+    }
+    return false;
+  };
+  const out = [];
+  for (const pin of pins) {
+    const w = pin.label.length * CH;
+    const cands = [
+      { anchor: "start",  x: pin.x + pin.r + 5, y: pin.y + 4, x0: pin.x + pin.r + 5, x1: pin.x + pin.r + 5 + w },
+      { anchor: "end",    x: pin.x - pin.r - 5, y: pin.y + 4, x0: pin.x - pin.r - 5 - w, x1: pin.x - pin.r - 5 },
+      { anchor: "middle", x: pin.x, y: pin.y + pin.r + LH, x0: pin.x - w / 2, x1: pin.x + w / 2 },
+      { anchor: "middle", x: pin.x, y: pin.y - pin.r - 6, x0: pin.x - w / 2, x1: pin.x + w / 2 },
+    ];
+    let chosen = null;
+    for (const c of cands) {
+      const box = { pin, x0: c.x0, x1: c.x1, y0: c.y - LH * 0.78, y1: c.y + LH * 0.3 };
+      if (box.x0 < 2 || box.x1 > W - 2 || box.y0 < 2 || box.y1 > H - 2) continue;
+      if (hits(box)) continue;
+      chosen = c; placed.push(box); break;
+    }
+    // Aucune position libre : on la pose à droite quand même, mais la plus
+    // petite appellation cède le pas — mieux vaut une étiquette un peu serrée
+    // qu'une appellation anonyme.
+    out.push({ pin, lab: chosen || cands[0] });
+  }
+  return out;
+}
+
+// ── Casier en X (v7.6.0) ────────────────────────────────────────────────────
+// Un cube barré d'une croix : quatre compartiments triangulaires où les
+// bouteilles sont empilées en pyramide et vues par le bout. Il n'y a donc ni
+// colonne ni étagère — la capacité de chaque triangle est saisie, parce
+// qu'elle dépend du meuble et que les triangles du haut et du bas n'en
+// tiennent pas autant que ceux des côtés.
+const X_TRIANGLES = [
+  { key: "haut",   label: "triangle haut" },
+  { key: "droite", label: "triangle droite" },
+  { key: "bas",    label: "triangle bas" },
+  { key: "gauche", label: "triangle gauche" },
+];
+
+// ── Casier en X : géométrie relevée sur photo ─────────────────────────────
+//
+// Un cube barré d'une croix, c'est QUATRE FOIS LE MÊME TRIANGLE, tourné d'un
+// quart de tour. Dans chacun, les bouteilles forment une PYRAMIDE dont la base
+// est contre la paroi extérieure : n contre la paroi, puis n-1, puis n-2, et
+// ainsi jusqu'à une seule dans la pointe, au centre du X. Le cube tient donc
+// 4·n(n+1)/2 bouteilles — 4, 12, 24, 40, 60, 84 : les tailles du commerce.
+//
+// Le réseau n'est pas hexagonal, il est à 45°, aligné sur les bras du X : une
+// bouteille se cale dans le V formé par les deux du dessous et les touche,
+// mais elle ne touche PAS ses voisines du même rang. Mesuré sur un casier
+// plein : diamètre 13,2 % du côté, entraxe 18,6 % dans un rang, 9,3 % entre
+// deux rangs, décalage d'un rang sur l'autre 9,3 % — soit exactement 2R√2 le
+// long d'un rang et R√2 d'un rang au suivant.
+//
+// Et la pile tombe. Chaque pyramide glisse vers le bas jusqu'à se coincer : en
+// bas elle repose sur le plancher, en haut elle décroche de la paroi et vient
+// se bloquer entre les deux obliques, sur les côtés elle se plaque contre la
+// paroi et descend jusqu'à toucher l'oblique inférieure. Pyramide et
+// compartiment étant deux triangles semblables, le blocage est franc : les
+// trois côtés portent en même temps.
+//
+// Repère : carré 0–100, y vers le bas, centre du X en (50,50).
+
+const MM_X_MIN = 1, MM_X_MAX = 6;
+const mmXPer   = (n) => (n * (n + 1)) / 2;          // par compartiment
+const mmXTotal = (n) => 4 * mmXPer(n);              // par cube
+const mmXSize  = (n) => Math.max(MM_X_MIN, Math.min(MM_X_MAX, parseInt(n, 10) || 3));
+
+// Le jeu d'un vrai casier : la pyramide n'est pas tangente aux obliques, il
+// reste de l'air. 0,90 relevé sur deux casiers — ⌀ 23 % du côté pour un cube
+// de 12, ⌀ 13,2 % pour un cube de 40.
+const MM_X_FIT = 0.90;
+const mmXRadius = (n) => (MM_X_FIT * 50) / (1 + mmXSize(n) * Math.SQRT2);
+
+// Une bouteille ne tient que si quelque chose la porte. Équilibre : le poids,
+// dirigé vers le bas, doit pouvoir être repris par les appuis — autrement dit
+// (0,-1) doit appartenir au cône des normales de contact.
+function mmXTenue(normales) {
+  if (!normales.length) return false;
+  const a = normales.map(([x, y]) => Math.atan2(y, x)).sort((u, v) => u - v);
+  // Plus grand secteur libre entre deux normales consécutives.
+  let vide = 2 * Math.PI - (a[a.length - 1] - a[0]), i0 = a.length - 1;
+  for (let i = 1; i < a.length; i++) {
+    const d = a[i] - a[i - 1];
+    if (d > vide) { vide = d; i0 = i - 1; }
+  }
+  if (vide <= Math.PI + 1e-9) return true;        // les appuis encerclent : rien ne bouge
+  const deb = a[(i0 + 1) % a.length], fin = a[i0];
+  const tour = (v) => { let w = v - deb; while (w < -1e-9) w += 2 * Math.PI; return w; };
+  return tour(-Math.PI / 2) <= tour(fin) + 1e-9;  // -π/2 : la poussée qui annule le poids
+}
+
+// Appuis d'une bouteille : les parois du cube, les deux obliques du X, et les
+// bouteilles déjà posées.
+function mmXAppuis(c, posees, R) {
+  const t = 0.08 * R, out = [];
+  if (Math.abs(100 - c.y - R) < t) out.push([0, -1]);              // plancher
+  if (Math.abs(c.y - R) < t)       out.push([0, 1]);               // plafond
+  if (Math.abs(c.x - R) < t)       out.push([1, 0]);               // paroi gauche
+  if (Math.abs(100 - c.x - R) < t) out.push([-1, 0]);              // paroi droite
+  const k = Math.SQRT1_2;
+  const d1 = (c.y - c.x) * k;                                      // oblique y = x
+  if (Math.abs(Math.abs(d1) - R) < t) out.push(d1 > 0 ? [-k, k] : [k, -k]);
+  const d2 = (c.x + c.y - 100) * k;                                // oblique y = 100 - x
+  if (Math.abs(Math.abs(d2) - R) < t) out.push(d2 > 0 ? [k, k] : [-k, -k]);
+  for (const o of posees) {
+    const dx = c.x - o.x, dy = c.y - o.y, d = Math.hypot(dx, dy);
+    if (Math.abs(d - 2 * R) < t) out.push([dx / d, dy / d]);
+  }
+  return out;
+}
+
+// Ordre de remplissage d'un compartiment. On range comme on rangerait le vrai
+// casier : à chaque fois la place la plus basse où la bouteille tient déjà,
+// posée sur les parois ou sur celles qui sont là. Jamais une bouteille en
+// l'air avec un trou dessous — surtout dans les compartiments latéraux, où
+// deux places d'un même rang sont écartées de 2R√2 et ne se touchent pas.
+function mmXChute(pts, R) {
+  const reste = pts.slice(), posees = [];
+  while (reste.length) {
+    let best = -1;
+    for (let i = 0; i < reste.length; i++) {
+      const c = reste[i];
+      if (!mmXTenue(mmXAppuis(c, posees, R))) continue;
+      const b = best < 0 ? null : reste[best];
+      if (!b || c.y > b.y + 1e-6 || (Math.abs(c.y - b.y) < 1e-6 && c.x < b.x)) best = i;
+    }
+    if (best < 0) break;                          // garde-fou : jamais de blocage
+    posees.push(reste.splice(best, 1)[0]);
+  }
+  return posees.concat(reste);
+}
+
+// Les T(n) emplacements d'un compartiment, dans l'ordre où on les remplit.
+// 0 = haut, 1 = droite, 2 = bas, 3 = gauche.
+const _mmXCache = new Map();
+function mmXPack(triangle, n) {
+  const cle = triangle + ":" + mmXSize(n);
+  if (_mmXCache.has(cle)) return _mmXCache.get(cle);
+  const out = mmXChute(mmXPlaces(triangle, n), mmXRadius(n));
+  _mmXCache.set(cle, out);
+  return out;
+}
+
+// Les mêmes places, en géométrie pure : rang par rang depuis la paroi.
+function mmXPlaces(triangle, n) {
+  const sz = mmXSize(n);
+  const R = mmXRadius(sz);
+  const p = R * Math.SQRT2;                 // pas du réseau, le long des obliques
+  // Où la pile s'arrête de tomber : enfoncement du premier rang depuis sa
+  // paroi, et glissement le long de celle-ci.
+  const d0 = triangle === 0 ? 50 - sz * p : R;
+  const jeu = 50 - R - sz * p;
+  const slide = triangle === 1 ? jeu : triangle === 3 ? -jeu : 0;
+  const out = [];
+  for (let i = 0; i < sz; i++) {
+    const d = d0 + i * p, m = sz - i;       // m bouteilles dans ce rang
+    for (let j = 0; j < m; j++) {
+      const u = (j - (m - 1) / 2) * 2 * p + slide;
+      if (triangle === 0)      out.push({ x: 50 + u, y: d,       r: R });
+      else if (triangle === 1) out.push({ x: 100 - d, y: 50 + u, r: R });
+      else if (triangle === 2) out.push({ x: 50 - u, y: 100 - d, r: R });
+      else                     out.push({ x: d,       y: 50 - u, r: R });
+    }
+  }
+  return out;
 }
 
 // Nuancier du treemap et de la carte : du bordeaux profond au grenat clair.
@@ -1574,6 +1759,11 @@ class MillesimeCard extends HTMLElement {
     // est désormais atomique côté backend, plus d'états intermédiaires à masquer)
     try {
       const raw = await this._hass.connection.sendMessagePromise({ type: "millesime/get_data" });
+      // Les vins de TOUTES les caves, tels que le backend les connaît. La
+      // projection ci-dessous les filtre sur la cave affichée : s'en servir pour
+      // savoir si un emplacement est libre ferait passer pour vide un casier
+      // d'une autre cave, qui est en réalité occupé.
+      this._rawWines = Array.isArray(raw?.wines) ? raw.wines : [];
       this._data = this._projectCellar(raw);
     } catch (err) {
       console.error("[Millésime] fetchData:", err);
@@ -1600,7 +1790,11 @@ class MillesimeCard extends HTMLElement {
     // Vins de la cave active : slots restreints à ses casiers ; les vins jamais
     // placés (aucun slot) restent visibles partout, en attente de placement.
     const wines = (raw?.wines || []).flatMap(w => {
-      const all = w.slots || [];
+      // _idx : la position de l'emplacement dans la fiche du vin, AVANT filtrage.
+      // C'est le seul index que le backend comprenne ; la position dans la liste
+      // filtrée ne lui correspond plus dès qu'un vin a des bouteilles dans deux
+      // caves — et on déplacerait alors la mauvaise bouteille.
+      const all = (w.slots || []).map((s, i) => ({ ...s, _idx: i }));
       const slots = all.filter(s => rackIds.has(s.rack_id));
       if (!slots.length && all.length) return [];
       return [{ ...w, slots }];
@@ -1615,6 +1809,21 @@ class MillesimeCard extends HTMLElement {
       // moindre erreur : la carte du monde resterait simplement vide.
       geo_library: raw?.geo_library || {},
     };
+  }
+
+  // Index d'emplacement attendu par le backend, à partir de sa position dans la
+  // liste filtrée par la cave affichée. Voir _projectCellar : les deux ne
+  // coïncident que si le vin n'a de bouteilles que dans la cave courante.
+  // Les vins de toutes les caves. Dans cette liste, la position d'un emplacement
+  // EST l'index que connaît le backend : aucune conversion n'est nécessaire.
+  _allWines() {
+    return this._rawWines?.length ? this._rawWines : (this._data?.wines || []);
+  }
+
+  _realSlotIdx(wineId, posIdx) {
+    const w = (this._data?.wines || []).find((x) => x.id === wineId);
+    const s = w?.slots?.[posIdx];
+    return Number.isInteger(s?._idx) ? s._idx : posIdx;
   }
 
   // ── Fenêtre de progression IA (v7.0.0) ─────────────────────────────────────
@@ -2006,6 +2215,7 @@ class MillesimeCard extends HTMLElement {
     if (type === "options")   box.innerHTML = this._optionsHTML();
     if (type === "custom")    box.innerHTML = this._customHTML();
     if (type === "moverack") box.innerHTML = this._moveRackHTML(opts.rack);
+    if (type === "bulkmove") box.innerHTML = this._bulkMoveHTML(opts.items);
     if (type === "sensors")   box.innerHTML = this._sensorsHTML();
     if (type === "cellars")   box.innerHTML = this._cellarsHTML();
     if (type === "sommelier") box.innerHTML = this._sommelierHTML();
@@ -2030,6 +2240,7 @@ class MillesimeCard extends HTMLElement {
     }
     if (type === "drink")     this._bindDrinkForm(box, opts.wine);
     if (type === "release")   this._bindReleaseForm(box, opts);
+    if (type === "bulkmove")  this._bindBulkMove(box, opts.items);
     if (type === "tastingedit") this._bindTastingEdit(box, opts.entry);
     if (type === "journal")   this._bindJournal(box);
     if (type === "cellars")   this._bindCellars(box);
@@ -2097,8 +2308,24 @@ class MillesimeCard extends HTMLElement {
             <option value="quinconce"      ${rack?.layout === "quinconce"      ? "selected" : ""}>Quinconce</option>
             <option value="semi_lying"     ${rack?.layout === "semi_lying"     ? "selected" : ""}>Semi-couché</option>
             <option value="stacked"        ${rack?.layout === "stacked"        ? "selected" : ""}>Superposition</option>
+            <option value="x_rack"         ${rack?.layout === "x_rack"         ? "selected" : ""}>Casier en X (quatre triangles)</option>
           </select>
           <div class="mm-hint" id="fl-layout-hint"></div>
+        </div>
+        <div class="mm-field" id="fl-xcaps-field" style="display:${rack?.layout === "x_rack" ? "block" : "none"}">
+          <label class="mm-label">Taille du cube</label>
+          <select class="mm-input" id="fl-xrows">
+            ${[1, 2, 3, 4, 5, 6].map((k) => `<option value="${k}" ${this._xRows(rack) === k ? "selected" : ""}>${mmXTotal(k)} bouteilles — ${mmXPer(k)} par compartiment</option>`).join("")}
+          </select>
+          <div class="mm-hint">Les quatre compartiments d'un cube barré d'une croix sont le même triangle, tourné d'un quart de tour : ils tiennent donc tous autant de bouteilles. Comptez combien votre casier en aligne au sol, en bas — 3 au sol, c'est un cube de 24.</div>
+        </div>
+        <div class="mm-field" id="fl-depth-field">
+          <label class="mm-label">Rangées en profondeur</label>
+          <select class="mm-input" id="fl-depth">
+            <option value="1" ${(parseInt(rack?.depth, 10) || 1) === 1 ? "selected" : ""}>1 rangée</option>
+            <option value="2" ${(parseInt(rack?.depth, 10) || 1) === 2 ? "selected" : ""}>2 rangées (une bouteille derrière l'autre)</option>
+          </select>
+          <div class="mm-hint">Clayette profonde : les bouteilles du fond se logent dans les creux de celles de devant, tête-bêche. La capacité double, et chaque emplacement indique son rang — la bouteille du fond ne se sort pas sans bouger celle de devant.</div>
         </div>
         <div class="mm-field" id="fl-levels-field" style="display:${rack?.layout === "stacked" ? "block" : "none"}">
           <label class="mm-label">Niveaux par clayette</label>
@@ -2177,13 +2404,18 @@ class MillesimeCard extends HTMLElement {
         if (v !== "") style[key] = v === "1";
       });
       const orientation = box.querySelector("#fl-orientation").value;
+      const depth = Math.max(1, Math.min(2, parseInt(box.querySelector("#fl-depth")?.value, 10) || 1));
+      const xrows = mmXSize(box.querySelector("#fl-xrows")?.value);
       const levels = layout === "stacked"
         ? (parseInt(box.querySelector("#fl-levels")?.value) || 2) : 1;
       const targetCellar = box.querySelector("#fl-cellar")?.value || this._cellarId || undefined;
       if (rack) {
-        await this._callService("update_rack", { rack_id: rack.id, cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, orientation, style });
+        await this._callService("update_rack", { rack_id: rack.id, cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, style });
       } else {
-        await this._callService("add_rack", { cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, orientation, slots: cols * shelves * levels, style });
+        const slots = layout === "x_rack"
+          ? mmXTotal(xrows)
+          : cols * shelves * levels * depth;
+        await this._callService("add_rack", { cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, slots, style });
       }
     });
 
@@ -2195,6 +2427,7 @@ class MillesimeCard extends HTMLElement {
       quinconce:      "Rangs décalés d'une demi-bouteille, façon nid d'abeille : gain de place maximal.",
       semi_lying:     "Bouteilles couchées et inclinées (~32°), une extrémité posée et l'autre relevée vers l'arrière, comme sur une clayette en pente.",
       stacked:        "Bouteilles empilées en 2 à 4 niveaux sur chaque clayette, comme dans les caves à forte densité.",
+      x_rack:         "Cube barré d'une croix : quatre compartiments triangulaires, bouteilles vues par le bout. Ni colonne ni étagère — seule compte la taille du cube.",
     };
     const layoutSel = box.querySelector("#fl-layout");
     const orientSel = box.querySelector("#fl-orientation");
@@ -2207,6 +2440,14 @@ class MillesimeCard extends HTMLElement {
       const v = layoutSel.value;
       if (hintL) hintL.textContent = LAYOUT_HINTS[v] || "";
       if (levelsField) levelsField.style.display = v === "stacked" ? "block" : "none";
+      // Le casier en X n'a ni colonne, ni étagère, ni profondeur : ces réglages
+      // disparaissent au profit des quatre capacités.
+      const isX = v === "x_rack";
+      const xcapsField = box.querySelector("#fl-xcaps-field");
+      if (xcapsField) xcapsField.style.display = isX ? "block" : "none";
+      const depthField = box.querySelector("#fl-depth-field");
+      if (depthField) depthField.style.display = isX ? "none" : "block";
+      box.querySelector("#fl-cols")?.closest(".mm-row")?.style.setProperty("display", isX ? "none" : "flex");
       // Pour les dispositions tête-bêche, l'orientation pilote par quoi on COMMENCE
       const alt = isAlt(v);
       if (lblOrient) lblOrient.textContent = alt ? "Première bouteille" : "Orientation";
@@ -3242,9 +3483,11 @@ class MillesimeCard extends HTMLElement {
     if (!picker || !rack) return;
 
     const cols  = rack.columns || 8;
-    const total = rack.slots || cols * (rack.shelves || 2);
+    const total = this._rackGeom(rack).total;
+    // Toutes caves : un casier d'une autre cave est occupé pour de vrai, même
+    // si la cave affichée n'en sait rien.
     const occupied = {};
-    (this._data?.wines || []).forEach(w => {
+    this._allWines().forEach(w => {
       if (w.id === excludeWineId) return;
       w.slots?.forEach(s => {
         if (s.rack_id === rackId) occupied[s.slot] = w;
@@ -3306,31 +3549,80 @@ class MillesimeCard extends HTMLElement {
   // déduites du numéro de slot et des colonnes du casier ; l'étagère est omise si
   // le casier n'en a qu'une.
 
+  // Géométrie d'un casier, calculée UNE fois. La capacité se lisait auparavant
+  // dans six endroits différents, chacun avec sa propre formule : ajouter la
+  // profondeur sans centraliser aurait donné six capacités divergentes.
+  // Les quatre triangles, dans l'ordre où ils sont numérotés.
+  // Taille d'un cube en X : le nombre de rangs d'un compartiment. Un seul
+  // nombre, parce qu'un cube n'a qu'une taille — les quatre compartiments sont
+  // le même triangle tourné, ils tiennent donc tous autant de bouteilles.
+  _xRows(rack) {
+    if (rack?.xrows != null) return mmXSize(rack.xrows);
+    // Casiers créés avec la saisie des quatre capacités (7.6.0 de développement)
+    const raw = Array.isArray(rack?.xcaps) ? rack.xcaps : [];
+    if (!raw.length) return 3;        // le cube de 24, le plus répandu
+    const max = Math.max(0, ...raw.map((v) => parseInt(v, 10) || 0));
+    for (let k = MM_X_MIN; k <= MM_X_MAX; k++) if (mmXPer(k) >= max) return k;
+    return MM_X_MAX;
+  }
+
+  _rackGeom(rack) {
+    if (rack?.layout === "x_rack") {
+      const rows = this._xRows(rack);
+      const per  = mmXPer(rows);
+      return { kind: "x", rows, per, radius: mmXRadius(rows),
+               cols: 1, levels: 1, depth: 1, shelves: 1,
+               rowsPerShelf: 1, total: 4 * per };
+    }
+    const cols    = rack?.columns || 8;
+    const levels  = rack?.layout === "stacked" ? Math.max(1, Math.min(4, rack.levels || 1)) : 1;
+    const depth   = Math.max(1, Math.min(2, parseInt(rack?.depth, 10) || 1));
+    const shelves = rack?.shelves || 2;
+    const total   = rack?.slots || cols * shelves * levels * depth;
+    // Rangées virtuelles par étagère : un niveau par couche, un rang par
+    // profondeur. L'ordre compte — les emplacements consécutifs vont d'abord
+    // d'avant en arrière, puis de couche en couche, puis d'étagère en étagère.
+    return { cols, levels, depth, shelves, total, rowsPerShelf: levels * depth };
+  }
+
+  // Décompose un numéro d'emplacement en position physique.
+  _slotPos(rack, slot) {
+    const g = this._rackGeom(rack);
+    if (g.kind === "x") {
+      const t = Math.max(0, Math.min(3, Math.floor(slot / g.per)));
+      return { ...g, triangle: t, n: slot - t * g.per };
+    }
+    const col = (slot % g.cols);
+    const vr  = Math.floor(slot / g.cols);
+    const rank = vr % g.depth;                       // 0 = devant, 1 = derrière
+    const rest = Math.floor(vr / g.depth);
+    const level = rest % g.levels;                   // 0 = plus bas
+    const shelf = Math.floor(rest / g.levels);
+    return { ...g, col, vr, rank, level, shelf };
+  }
+
   _slotLabel(s) {
     // v7.1.8 : recherche dans TOUTES les caves — depuis que le transfert entre
     // caves est possible, une bouteille peut se trouver hors de la cave
     // affichée ; sans cela son emplacement s'affichait comme un identifiant brut.
     const rack = this._findRack(s.rack_id);
     if (!rack) return `${s.rack_id} · n°${(s.slot || 0) + 1}`;
-    const cols    = rack.columns || 8;
-    const levels  = rack.layout === "stacked" ? Math.max(1, Math.min(4, rack.levels || 1)) : 1;
-    const shelves = rack.shelves || Math.ceil((rack.slots || cols) / (cols * levels));
-    const pos = (s.slot % cols) + 1;
-    let body;
-    if (levels > 1) {
-      // Superposition : rangée virtuelle → étagère physique + niveau (1 = haut de pile)
-      const vr = Math.floor(s.slot / cols);
-      const sh = Math.floor(vr / levels) + 1;
-      const lv = (vr % levels) + 1;
-      body = shelves > 1
-        ? `${rack.name} · ét. ${sh} · niv. ${lv} · n°${pos}`
-        : `${rack.name} · niv. ${lv} · n°${pos}`;
-    } else {
-      const sh = Math.floor(s.slot / cols) + 1;
-      body = shelves > 1
-        ? `${rack.name} · ét. ${sh} · n°${pos}`
-        : `${rack.name} · n°${pos}`;
+    const p = this._slotPos(rack, s.slot || 0);
+    if (p.kind === "x") {
+      const body = `${rack.name} · ${X_TRIANGLES[p.triangle].label} · n°${p.n + 1}`;
+      const cur0 = this._data?.cellar?.id;
+      return (rack._cellarId && cur0 && rack._cellarId !== cur0 && rack._cellarName)
+        ? `${rack._cellarName} · ${body}` : body;
     }
+    const shelves = rack.shelves || Math.ceil(p.total / (p.cols * p.rowsPerShelf));
+    const parts = [rack.name];
+    if (shelves > 1) parts.push(`ét. ${p.shelf + 1}`);
+    if (p.levels > 1) parts.push(`niv. ${p.level + 1}`);
+    // Le rang n'est pas un détail d'affichage : la bouteille du fond ne se sort
+    // pas sans déplacer celle de devant.
+    if (p.depth > 1) parts.push(p.rank === 0 ? "rang avant" : "rang arrière");
+    parts.push(`n°${p.col + 1}`);
+    const body = parts.join(" · ");
     // Nom de cave en préfixe si la bouteille est dans une AUTRE cave que l'affichée
     const cur = this._data?.cellar?.id;
     return (rack._cellarId && cur && rack._cellarId !== cur && rack._cellarName)
@@ -3845,7 +4137,7 @@ class MillesimeCard extends HTMLElement {
         : `Retirer "${wine.name}" de la cave ?\n\nC'est sa dernière bouteille.`;
       if (await this._confirm(msg)) {
         this._closeModal();
-        await this._callService("remove_slot", { wine_id: wine.id, slot_idx: slotIdx });
+        await this._callService("remove_slot", { wine_id: wine.id, slot_idx: this._realSlotIdx(wine.id, slotIdx) });
       }
     });
     // Picker mono-sélection : le slot actuel de CETTE bouteille est exclu des
@@ -3857,9 +4149,9 @@ class MillesimeCard extends HTMLElement {
       const rackId = box.querySelector("#se-rack").value;
       if (rackId !== cur.rack_id) {
         const rack = this._findRack(rackId);   // v7.1.8 : toutes caves
-        const total = rack ? (rack.slots || (rack.columns || 8) * (rack.shelves || 2)) : 0;
+        const total = rack ? this._rackGeom(rack).total : 0;
         const taken = new Set();
-        (this._data?.wines || []).forEach(w => w.slots?.forEach(sl => {
+        this._allWines().forEach(w => w.slots?.forEach(sl => {
           if (sl.rack_id === rackId && !(w.id === wine.id)) taken.add(sl.slot);
         }));
         let free = 0; while (free < total && taken.has(free)) free++;
@@ -3876,12 +4168,12 @@ class MillesimeCard extends HTMLElement {
       try {
         if (moved) {
           await this._hass.callService(DOMAIN, "move_slot", {
-            wine_id: wine.id, slot_idx: slotIdx, rack_id: tgtRack, slot: tgtSlot,
+            wine_id: wine.id, slot_idx: this._realSlotIdx(wine.id, slotIdx), rack_id: tgtRack, slot: tgtSlot,
           });
         }
         await this._hass.callService(DOMAIN, "update_slot", {
           wine_id:  wine.id,
-          slot_idx: slotIdx,
+          slot_idx: this._realSlotIdx(wine.id, slotIdx),
           size:     box.querySelector("#se-size")?.value?.trim() || "",
           comment:  box.querySelector("#se-comment")?.value?.trim() || "",
         });
@@ -3992,7 +4284,7 @@ class MillesimeCard extends HTMLElement {
       const drunk      = box.querySelector("#drink-date")?.value || "";
       const payload    = {
         wine_id:        wine.id,
-        slot_idx:       slotIdx,
+        slot_idx:       this._realSlotIdx(wine.id, slotIdx),
         rating,
         comment,
         drunk_date:     drunk,
@@ -4851,7 +5143,7 @@ class MillesimeCard extends HTMLElement {
           ${racks.map((rack, fi) => {
             const rackName = rack.name || `Casier ${fi + 1}`;
             const cols = rack.columns || 8;
-            const capacity = rack.slots || cols * (rack.shelves || 2);
+            const capacity = this._rackGeom(rack).total;
             const entries = (byRack[rack.id] || []).sort((a, b) => a.slot - b.slot);
             const n = entries.length;
             const pct = capacity > 0 ? Math.round((n / capacity) * 100) : 0;
@@ -5570,8 +5862,149 @@ class MillesimeCard extends HTMLElement {
     wrap.appendChild(svg);
   }
 
+  // ── Déplacer plusieurs bouteilles, d'une cave à l'autre (v7.6.0) ───────────
+  // Demandé par fafane84 : il tient une « zone de stockage » tampon à côté de
+  // sa cave rangée, et déplaçait ses bouteilles une par une. La sélection
+  // multiple savait déjà vendre et retirer ; elle sait maintenant déplacer.
+
+  // Les emplacements d'un casier déjà pris, hors ceux qu'on est en train de
+  // déplacer — sans quoi une bouteille qui reste dans le même casier se
+  // bloquerait elle-même.
+  _slotsPris(rackId, saufItems = []) {
+    const hors = new Set(saufItems.map((it) => it.rack_id + ":" + it.slot));
+    const pris = new Set();
+    for (const w of this._allWines()) {
+      for (const sl of (w.slots || [])) {
+        if (sl.rack_id !== rackId) continue;
+        if (hors.has(sl.rack_id + ":" + sl.slot)) continue;
+        pris.add(sl.slot);
+      }
+    }
+    return pris;
+  }
+
+  // Les casiers de TOUTES les caves, en <optgroup> par cave.
+  _rackOptionsHTML(exclureRackId = null, selected = null) {
+    const parCave = new Map();
+    for (const r of this._allRacks()) {
+      if (r.id === exclureRackId) continue;
+      const cle = r._cellarName || "Ma cave";
+      if (!parCave.has(cle)) parCave.set(cle, []);
+      parCave.get(cle).push(r);
+    }
+    const libre = (r) => this._rackGeom(r).total - this._slotsPris(r.id).size;
+    const opt = (r) => `<option value="${esc(r.id)}" ${r.id === selected ? "selected" : ""}>` +
+      `${esc(r.name)} — ${libre(r)} place${libre(r) > 1 ? "s" : ""} libre${libre(r) > 1 ? "s" : ""}</option>`;
+    if (parCave.size <= 1) return [...parCave.values()].flat().map(opt).join("");
+    return [...parCave.entries()]
+      .map(([cave, rs]) => `<optgroup label="${esc(cave)}">${rs.map(opt).join("")}</optgroup>`).join("");
+  }
+
+  _bulkMoveHTML(items = []) {
+    const n = items.length;
+    const caves = new Set(this._allRacks().map((r) => r._cellarId)).size;
+    return `
+      <div class="mm-header">
+        <span class="mm-title">🚚 Déplacer ${n} bouteille${n > 1 ? "s" : ""}</span>
+        <button class="mm-close" data-close>✕</button>
+      </div>
+      <div class="mm-body">
+        <div class="mm-notes mm-tasting" style="margin-bottom:14px">
+          Les bouteilles rejoindront les premiers emplacements libres du casier choisi${
+            caves > 1 ? ", dans la cave que vous voulez" : ""}.
+        </div>
+        <div class="mm-field">
+          <label class="mm-label">Casier de destination *</label>
+          <select class="mm-input" id="bm-dest">${this._rackOptionsHTML()}</select>
+          <div class="mm-hint" id="bm-info"></div>
+        </div>
+      </div>
+      <div class="mm-footer">
+        <button class="mm-btn mm-btn-ghost" data-close>Annuler</button>
+        <button class="mm-btn mm-btn-primary" id="bm-submit">Déplacer</button>
+      </div>`;
+  }
+
+  _bindBulkMove(box, items = []) {
+    const sel  = box.querySelector("#bm-dest");
+    const info = box.querySelector("#bm-info");
+    const btn  = box.querySelector("#bm-submit");
+
+    // Places libres à destination, en tenant compte des bouteilles déplacées.
+    const placesLibres = (rackId) => {
+      const rack = this._findRack(rackId);
+      if (!rack) return [];
+      const total = this._rackGeom(rack).total;
+      const pris = this._slotsPris(rackId, items);
+      const out = [];
+      for (let i = 0; i < total; i++) if (!pris.has(i)) out.push(i);
+      return out;
+    };
+
+    const majInfo = () => {
+      const libres = placesLibres(sel?.value);
+      const assez = libres.length >= items.length;
+      if (info) {
+        info.textContent = assez
+          ? `${items.length} bouteille${items.length > 1 ? "s" : ""} pour ${libres.length} place${libres.length > 1 ? "s" : ""} libre${libres.length > 1 ? "s" : ""}.`
+          : `Pas assez de place : ${libres.length} libre${libres.length > 1 ? "s" : ""} pour ${items.length} bouteille${items.length > 1 ? "s" : ""}.`;
+        info.style.color = assez ? "" : "var(--mm-danger, #e06c6c)";
+      }
+      if (btn) btn.disabled = !assez;
+    };
+    sel?.addEventListener("change", majInfo);
+    majInfo();
+
+    btn?.addEventListener("click", async () => {
+      const dest = sel?.value;
+      const rack = this._findRack(dest);
+      if (!rack) { this._showToast("warning", "Sélectionnez une destination."); return; }
+      const libres = placesLibres(dest);
+      if (libres.length < items.length) {
+        this._showToast("error", `Pas assez de place : ${libres.length} emplacement(s) libre(s) pour ${items.length} bouteille(s).`);
+        return;
+      }
+      // Un emplacement se déplace par son RANG dans la fiche du vin, pas par sa
+      // position dans le casier : il faut retrouver l'index.
+      const byId = new Map(this._allWines().map((w) => [w.id, w]));
+      const aDeplacer = [];
+      for (const it of items) {
+        const w = byId.get(it.wine_id);
+        const idx = (w?.slots || []).findIndex((sl) => sl.rack_id === it.rack_id && sl.slot === it.slot);
+        if (idx >= 0) aDeplacer.push({ wine_id: it.wine_id, slot_idx: idx, depuis: it });
+      }
+      if (!aDeplacer.length) { this._showToast("warning", "Ces bouteilles ne sont plus en cave."); return; }
+
+      btn.disabled = true;
+      btn.textContent = "⏳ Déplacement...";
+      let faits = 0;
+      try {
+        for (let i = 0; i < aDeplacer.length; i++) {
+          const m = aDeplacer[i];
+          // Déjà à sa place : on ne dérange pas le backend pour rien.
+          if (m.depuis.rack_id === dest && libres[i] === m.depuis.slot) { faits++; continue; }
+          await this._hass.callService(DOMAIN, "move_slot", {
+            wine_id: m.wine_id, slot_idx: m.slot_idx, rack_id: dest, slot: libres[i],
+          });
+          faits++;
+        }
+        this._closeModal();
+        this._bulkMode = false;
+        this._bulkSel?.clear();
+        await this._fetchData();
+        setTimeout(() => this._fetchData(), 600);
+        const cave = rack._cellarName ? ` (${rack._cellarName})` : "";
+        this._showToast("success", `${faits} bouteille${faits > 1 ? "s" : ""} déplacée${faits > 1 ? "s" : ""} vers ${rack.name}${cave} ✓`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "Déplacer";
+        await this._fetchData();
+        this._showToast("error", `${faits} déplacée(s), puis erreur : ${err.message || err}`);
+      }
+    });
+  }
+
   _moveRackHTML(rack) {
-    const racks = (this._data?.cellar?.racks || []).filter(f => f.id !== rack.id);
     const cnt = (this._data?.wines || []).reduce(
       (n, w) => n + (w.slots?.filter(s => s.rack_id === rack.id).length || 0), 0);
     return `
@@ -5581,14 +6014,12 @@ class MillesimeCard extends HTMLElement {
       </div>
       <div class="mm-body">
         <div class="mm-notes mm-tasting" style="margin-bottom:14px">
-          Déplacer les <strong>${cnt} bouteille(s)</strong> de « ${esc(rack.name)} » vers un autre casier.
-          Les bouteilles seront placées dans les premiers emplacements libres.
+          Déplacer les <strong>${cnt} bouteille(s)</strong> de « ${esc(rack.name)} » vers un autre casier,
+          dans la cave que vous voulez. Les bouteilles seront placées dans les premiers emplacements libres.
         </div>
         <div class="mm-field">
           <label class="mm-label">Casier de destination *</label>
-          <select class="mm-input" id="mv-dest">
-            ${racks.map(f => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join("")}
-          </select>
+          <select class="mm-input" id="mv-dest">${this._rackOptionsHTML(rack.id)}</select>
         </div>
       </div>
       <div class="mm-footer">
@@ -5603,13 +6034,17 @@ class MillesimeCard extends HTMLElement {
       const dest = box.querySelector("#mv-dest")?.value;
       if (!dest) { this._showToast("warning", "Sélectionnez une destination."); return; }
 
-      const destRack = (this._data?.cellar?.racks || []).find(f => f.id === dest);
-      const destTotal = destRack.slots || (destRack.columns || 8) * (destRack.shelves || 2);
+      // v7.6.0 : toutes caves, et la capacité réelle du casier — la formule
+      // colonnes × étagères ignorait la superposition, la profondeur et le
+      // casier en X, et annonçait donc des places qui n'existaient pas.
+      const destRack = this._findRack(dest);
+      if (!destRack) { this._showToast("warning", "Sélectionnez une destination."); return; }
+      const destTotal = this._rackGeom(destRack).total;
 
       // Emplacements à déplacer (vin + index de slot) et occupation de la destination
       const toMove = [];
       const occupied = new Set();
-      (this._data?.wines || []).forEach(w => w.slots?.forEach((s, i) => {
+      this._allWines().forEach(w => w.slots?.forEach((s, i) => {
         if (s.rack_id === rack.id) toMove.push({ wine_id: w.id, slot_idx: i });
         if (s.rack_id === dest)     occupied.add(s.slot);
       }));
@@ -5635,7 +6070,8 @@ class MillesimeCard extends HTMLElement {
         }
         this._closeModal();
         setTimeout(() => this._fetchData(), 600);
-        this._showToast("success", `${toMove.length} bouteille(s) déplacée(s) vers ${destRack.name} ✓`);
+        const cave = destRack._cellarName ? ` (${destRack._cellarName})` : "";
+        this._showToast("success", `${toMove.length} bouteille(s) déplacée(s) vers ${destRack.name}${cave} ✓`);
       } catch (err) {
         btn.textContent = "Déplacer";
         btn.disabled = false;
@@ -6557,6 +6993,24 @@ class MillesimeCard extends HTMLElement {
     return null;
   }
 
+  // Position d'une appellation : celle que Gemini lui a donnée si elle est dans
+  // la bibliothèque, sinon le barycentre de ses vins déjà situés. La précision
+  // retenue est celle du meilleur point disponible — la carte distingue toujours
+  // une position exacte d'une approchée.
+  _appellationGeo(app, country, fallbackPts) {
+    const lib = this._data?.geo_library || {};
+    const hit = lib[this._geoKey("appellation", app, country)];
+    if (hit && typeof hit.lat === "number" && typeof hit.lon === "number") {
+      return { lat: hit.lat, lon: hit.lon, precision: "appellation" };
+    }
+    const pts = (fallbackPts || []).filter((p) => p && typeof p.lat === "number");
+    if (!pts.length) return null;
+    const lat = pts.reduce((s, p) => s + p.lat, 0) / pts.length;
+    const lon = pts.reduce((s, p) => s + p.lon, 0) / pts.length;
+    const best = pts.some((p) => p.precision === "estate") ? "estate" : pts[0].precision;
+    return { lat, lon, precision: best };
+  }
+
   // Combien de bouteilles sont situées, et à quelle finesse.
   _geoCoverage() {
     let exact = 0, approx = 0, none = 0;
@@ -6626,7 +7080,7 @@ class MillesimeCard extends HTMLElement {
         out.set(key, {
           key, label, feature,
           flag: feature ? mmFlag(feature.a2) : "",
-          bottles: 0, drunk: 0, estates: new Map(), value: 0,
+          bottles: 0, drunk: 0, estates: new Map(), regions: new Map(), value: 0,
         });
       }
       return out.get(key);
@@ -6648,6 +7102,47 @@ class MillesimeCard extends HTMLElement {
         e.bottles += qty;
         e.wines.push(w);
         if (!e.geo) e.geo = this._geoOf(w);
+      }
+
+      // Région viticole. Si elle n'est pas renseignée, le référentiel sait la
+      // déduire de l'appellation : « Pauillac » suffit à dire « Bordeaux ».
+      const regName = (w.region || "").trim()
+        || (wwResolve(w.appellation || "")?.region || "").trim();
+      const rk = this._geoNorm(regName) || "~";
+      if (!c.regions.has(rk)) {
+        c.regions.set(rk, {
+          key: rk, label: regName || "Sans région", unknown: !regName,
+          bottles: 0, value: 0, appellations: new Map(), estates: new Map(),
+        });
+      }
+      const r = c.regions.get(rk);
+      r.bottles += qty;
+      r.value += (Number(w.price) || 0) * qty;
+
+      const appName = (w.appellation || "").trim();
+      const ak = this._geoNorm(appName) || "~";
+      if (!r.appellations.has(ak)) {
+        r.appellations.set(ak, {
+          key: ak, label: appName || "Sans appellation", unknown: !appName,
+          bottles: 0, wines: [], pts: [],
+        });
+      }
+      const a = r.appellations.get(ak);
+      a.bottles += qty;
+      a.wines.push(w);
+      const g = this._geoOf(w);
+      if (g) a.pts.push(g);
+
+      if (estateName) {
+        const ek2 = this._geoNorm(estateName);
+        if (!r.estates.has(ek2)) {
+          r.estates.set(ek2, { label: estateName, bottles: 0, wines: [], geo: this._geoOf(w),
+                               appellation: appName });
+        }
+        const e2 = r.estates.get(ek2);
+        e2.bottles += qty;
+        e2.wines.push(w);
+        if (!e2.geo) e2.geo = this._geoOf(w);
       }
     }
     for (const t of (this._data?.tasting_log || [])) {
@@ -6711,6 +7206,7 @@ class MillesimeCard extends HTMLElement {
     }
     const level = this._mapLevel || "world";
     if (level === "estate")    return this._renderMapEstate();
+    if (level === "region")    return this._renderMapRegion();
     if (level === "sommelier") return this._renderMapSommelier();
     if (level === "country")   return this._renderMapCountry();
     return this._renderMapWorld();
@@ -6856,11 +7352,17 @@ class MillesimeCard extends HTMLElement {
       return fb.x1 > b.x0 - pad && fb.x0 < b.x1 + pad && fb.y1 > b.y0 - pad && fb.y0 < b.y1 + pad;
     });
 
-    const estates = [...c.estates.values()]
-      .sort((a, z) => z.bottles - a.bottles)
-      .map((e) => ({ ...e, xy: e.geo ? proj.pt(e.geo.lon, e.geo.lat) : null }));
-    const placed = estates.filter((e) => e.xy);
-    const unplaced = estates.length - placed.length;
+    const regions = [...c.regions.values()].sort((a, z) => z.bottles - a.bottles);
+    const apps = [];
+    for (const r of regions) {
+      for (const a of r.appellations.values()) {
+        const g = this._appellationGeo(a.label, c.label, a.pts);
+        apps.push({ ...a, region: r, geo: g, xy: g ? proj.pt(g.lon, g.lat) : null });
+      }
+    }
+    apps.sort((a, z) => z.bottles - a.bottles);
+    const placed = apps.filter((a) => a.xy);
+    const unplaced = apps.length - placed.length;
 
     return `<div class="map-stage">
       ${this._mapCrumb([c.label])}
@@ -6869,33 +7371,34 @@ class MillesimeCard extends HTMLElement {
           <svg viewBox="0 0 ${W} ${H}" class="map-svg" role="img" aria-label="Carte de ${esc(c.label)}">
             <path class="mp-near" d="${near.map((f) => mmPath(f.rings, proj, 0.3)).join("")}"/>
             <path class="mp-focus" d="${mmPath(c.feature.rings, proj, 0.25)}"/>
-            ${placed.map((e, i) => {
-              const exact = e.geo.precision === "estate";
-              const r = Math.max(5, Math.min(13, 4 + Math.sqrt(e.bottles) * 2.6));
-              return `<g class="mp-pin${exact ? "" : " mp-pin--approx"}" data-estate="${esc(e.label)}">
-                ${exact ? "" : `<circle class="mp-halo" cx="${e.xy[0].toFixed(1)}" cy="${e.xy[1].toFixed(1)}" r="${(r + 7).toFixed(1)}"/>`}
-                <circle class="mp-dot" cx="${e.xy[0].toFixed(1)}" cy="${e.xy[1].toFixed(1)}" r="${r.toFixed(1)}"/>
-                <text class="mp-dotn" x="${e.xy[0].toFixed(1)}" y="${(e.xy[1] + 3.6).toFixed(1)}">${e.bottles}</text>
-                <title>${esc(e.label)} — ${e.bottles} bouteille${e.bottles > 1 ? "s" : ""}${exact ? "" : " (position approchée)"}</title>
+            ${placed.map((a) => {
+              const exact = a.geo.precision === "estate";
+              const r = Math.max(5, Math.min(13, 4 + Math.sqrt(a.bottles) * 2.6));
+              return `<g class="mp-pin${exact ? "" : " mp-pin--approx"}" data-region="${esc(a.region.key)}">
+                ${exact ? "" : `<circle class="mp-halo" cx="${a.xy[0].toFixed(1)}" cy="${a.xy[1].toFixed(1)}" r="${(r + 7).toFixed(1)}"/>`}
+                <circle class="mp-dot" cx="${a.xy[0].toFixed(1)}" cy="${a.xy[1].toFixed(1)}" r="${r.toFixed(1)}"/>
+                <text class="mp-dotn" x="${a.xy[0].toFixed(1)}" y="${(a.xy[1] + 3.6).toFixed(1)}">${a.bottles}</text>
+                <title>${esc(a.label)} — ${a.bottles} bouteille${a.bottles > 1 ? "s" : ""}${a.region.unknown ? "" : " · " + esc(a.region.label)}</title>
               </g>`;
             }).join("")}
           </svg>
           <div class="map-legend">
-            <span class="ml-item"><i class="ml-sw ml-sw--pin"></i>château localisé</span>
+            <span class="ml-item"><i class="ml-sw ml-sw--pin"></i>appellation localisée</span>
             <span class="ml-item"><i class="ml-sw ml-sw--halo"></i>position approchée</span>
+            <span class="ml-item ml-hint">Cliquez une région</span>
           </div>
         </div>
         <aside class="map-side">
           <div class="map-kpi">
             <span class="mk-n">${c.bottles}</span>
-            <span class="mk-l">bouteille${c.bottles > 1 ? "s" : ""} · ${c.estates.size} domaine${c.estates.size > 1 ? "s" : ""}</span>
+            <span class="mk-l">bouteille${c.bottles > 1 ? "s" : ""} · ${regions.length} région${regions.length > 1 ? "s" : ""} · ${c.estates.size} domaine${c.estates.size > 1 ? "s" : ""}</span>
           </div>
-          ${unplaced ? `<div class="map-note">📍 ${unplaced} domaine${unplaced > 1 ? "s" : ""} sans coordonnées — lancez « Compléter les fiches » en cochant les coordonnées.</div>` : ""}
+          ${unplaced ? `<div class="map-note">📍 ${unplaced} appellation${unplaced > 1 ? "s" : ""} sans coordonnées — lancez ♻️ Compléter les fiches en cochant les coordonnées.</div>` : ""}
           <div class="map-list">
-            ${estates.slice(0, 40).map((e) => `<button type="button" class="ml-row" data-estate="${esc(e.label)}">
-              <span class="ml-name">${esc(e.label)}</span>
-              <span class="ml-meta">${e.geo ? (e.geo.precision === "estate" ? "📍" : "◌") : "—"}</span>
-              <span class="ml-q">${e.bottles}</span>
+            ${regions.map((r) => `<button type="button" class="ml-row" data-region="${esc(r.key)}">
+              <span class="ml-name">${esc(r.label)}</span>
+              <span class="ml-meta">${r.appellations.size} appel.</span>
+              <span class="ml-q">${r.bottles}</span>
             </button>`).join("")}
           </div>
           <button type="button" class="mm-btn mm-btn-som" id="map-som">🍷 Conseils du sommelier · ${esc(c.label)}</button>
@@ -6904,16 +7407,100 @@ class MillesimeCard extends HTMLElement {
     </div>`;
   }
 
-  // Niveau 3 — un domaine : ce que j'en ai, millésime par millésime.
+  // Niveau 3 — une région viticole : ses appellations, nommées sur la carte.
+  // C'est l'étage que la maquette montrait sous le nom de « Bordelais » et qui
+  // manquait à la 7.5.0 : on passait de la France à un domaine sans transition.
+  _renderMapRegion() {
+    const c = this._mapCountries().find((x) => x.key === this._mapCountry);
+    const r = c && c.regions.get(this._mapRegion);
+    if (!r) { this._mapLevel = "country"; return this._renderMapCountry(); }
+    const W = 620, H = 440;
+
+    const apps = [...r.appellations.values()]
+      .map((a) => ({ ...a, geo: this._appellationGeo(a.label, c.label, a.pts) }))
+      .sort((x, z) => z.bottles - x.bottles);
+    const pts = apps.filter((a) => a.geo).map((a) => a.geo);
+
+    // Cadrage sur les appellations elles-mêmes, pas sur le pays : c'est tout
+    // l'intérêt de cet étage. Une marge minimale évite qu'une région d'une
+    // seule appellation ne donne un zoom absurde au niveau de la parcelle.
+    let proj;
+    if (pts.length) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const p of pts) {
+        const [x, y] = mmNE1(p.lon, p.lat);
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+      const MIN = 0.035;                       // ≈ 200 km de côté
+      const padX = Math.max(MIN - (x1 - x0), (x1 - x0) * 0.35) / 2;
+      const padY = Math.max(MIN - (y1 - y0), (y1 - y0) * 0.35) / 2;
+      proj = mmFit({ x0: x0 - padX, y0: y0 - padY, x1: x1 + padX, y1: y1 + padY }, W, H, 12);
+    } else {
+      proj = mmFit(mmMainBounds(c.feature), W, H, 26);
+    }
+
+    const near = this._geoFeat.filter((f) => f.id !== c.feature?.id);
+    const estates = [...r.estates.values()].sort((a, z) => z.bottles - a.bottles);
+    const placed = apps.filter((a) => a.geo);
+
+    return `<div class="map-stage">
+      ${this._mapCrumb([c.label, r.label])}
+      <div class="map-split map-split--country">
+        <div class="map-canvas">
+          <svg viewBox="0 0 ${W} ${H}" class="map-svg" role="img" aria-label="Carte de ${esc(r.label)}">
+            <path class="mp-near" d="${near.map((f) => mmPath(f.rings, proj, 0.3)).join("")}"/>
+            ${c.feature ? `<path class="mp-focus" d="${mmPath(c.feature.rings, proj, 0.2)}"/>` : ""}
+            ${mmPlaceLabels(placed.map((a) => {
+              const xy = proj.pt(a.geo.lon, a.geo.lat);
+              return { a, x: xy[0], y: xy[1], label: a.label,
+                       r: Math.max(5, Math.min(14, 4 + Math.sqrt(a.bottles) * 2.8)) };
+            }), W, H).map(({ pin, lab }) => {
+              const exact = pin.a.geo.precision === "estate";
+              return `<g class="mp-pin${exact ? "" : " mp-pin--approx"}" data-appellation="${esc(pin.a.key)}">
+                ${exact ? "" : `<circle class="mp-halo" cx="${pin.x.toFixed(1)}" cy="${pin.y.toFixed(1)}" r="${(pin.r + 7).toFixed(1)}"/>`}
+                <circle class="mp-dot" cx="${pin.x.toFixed(1)}" cy="${pin.y.toFixed(1)}" r="${pin.r.toFixed(1)}"/>
+                <text class="mp-lab" x="${lab.x.toFixed(1)}" y="${lab.y.toFixed(1)}" text-anchor="${lab.anchor}">${esc(pin.label)}</text>
+                <title>${esc(pin.label)} — ${pin.a.bottles} bouteille${pin.a.bottles > 1 ? "s" : ""}</title>
+              </g>`;
+            }).join("")}
+          </svg>
+          <div class="map-legend">
+            <span class="ml-item"><i class="ml-sw ml-sw--pin"></i>appellation localisée</span>
+            <span class="ml-item"><i class="ml-sw ml-sw--halo"></i>position approchée</span>
+          </div>
+        </div>
+        <aside class="map-side">
+          <div class="map-kpi">
+            <span class="mk-n">${r.bottles}</span>
+            <span class="mk-l">bouteille${r.bottles > 1 ? "s" : ""} · ${apps.length} appellation${apps.length > 1 ? "s" : ""}${r.value > 0 ? ` · ${Math.round(r.value)} €` : ""}</span>
+          </div>
+          <div class="map-list">
+            ${estates.map((e) => `<button type="button" class="ml-row" data-estate="${esc(e.label)}">
+              <span class="ml-name">${esc(e.label)}${e.appellation ? `<i class="ml-sub">${esc(e.appellation)}</i>` : ""}</span>
+              <span class="ml-meta">${e.geo ? (e.geo.precision === "estate" ? "📍" : "◌") : "—"}</span>
+              <span class="ml-q">${e.bottles}</span>
+            </button>`).join("")}
+          </div>
+        </aside>
+      </div>
+    </div>`;
+  }
+
+  // Niveau 4 — un domaine : ce que j'en ai, millésime par millésime.
   _renderMapEstate() {
     const c = this._mapCountries().find((x) => x.key === this._mapCountry);
-    const e = c && [...c.estates.values()].find((x) => x.label === this._mapEstate);
-    if (!e) { this._mapLevel = "country"; return this._renderMapCountry(); }
+    const r = c && c.regions.get(this._mapRegion);
+    // Le domaine est cherché d'abord dans la région où l'on vient d'entrer,
+    // sinon dans tout le pays : on peut y arriver par les deux chemins.
+    const e = (r && [...r.estates.values()].find((x) => x.label === this._mapEstate))
+           || (c && [...c.estates.values()].find((x) => x.label === this._mapEstate));
+    if (!e) { this._mapLevel = r ? "region" : "country"; return r ? this._renderMapRegion() : this._renderMapCountry(); }
     const rows = e.wines.slice().sort((a, b) =>
       String(b.vintage || "").localeCompare(String(a.vintage || "")));
     const value = rows.reduce((s, w) => s + (Number(w.price) || 0) * (w.slots || []).length, 0);
     return `<div class="map-stage">
-      ${this._mapCrumb([c.label, e.label])}
+      ${this._mapCrumb(r ? [c.label, r.label, e.label] : [c.label, e.label])}
       <div class="map-estate">
         <div class="me-head">
           <span class="me-name">${esc(e.label)}</span>
@@ -6982,7 +7569,13 @@ class MillesimeCard extends HTMLElement {
     root.querySelectorAll("[data-country]").forEach((el) =>
       el.addEventListener("click", () => go(() => {
         this._mapCountry = el.dataset.country;
+        this._mapRegion = null;
         this._mapLevel = "country";
+      })));
+    root.querySelectorAll("[data-region]").forEach((el) =>
+      el.addEventListener("click", () => go(() => {
+        this._mapRegion = el.dataset.region;
+        this._mapLevel = "region";
       })));
     root.querySelectorAll("[data-estate]").forEach((el) =>
       el.addEventListener("click", () => go(() => {
@@ -6995,8 +7588,12 @@ class MillesimeCard extends HTMLElement {
         if (w) this._openModal("detail", { wine: w });
       }));
     root.querySelector("#map-back")?.addEventListener("click", () => go(() => {
-      this._mapLevel = this._mapLevel === "world" ? "world"
-        : (this._mapLevel === "country" ? "world" : "country");
+      // Un étage à la fois, en sens inverse de la descente.
+      const UP = { estate: this._mapRegion ? "region" : "country",
+                   region: "country", sommelier: "country", country: "world", world: "world" };
+      this._mapLevel = UP[this._mapLevel] || "world";
+      if (this._mapLevel === "country") this._mapEstate = null;
+      if (this._mapLevel === "world") this._mapRegion = null;
     }));
     root.querySelector("#map-som")?.addEventListener("click", () => this._mapAskSommelier());
   }
@@ -7077,7 +7674,7 @@ class MillesimeCard extends HTMLElement {
           <span class="env-value">💧 ${humid ? `${humid.value}${humid.unit || "%"}` : "—"}</span>
         </div>
         <button type="button" class="env-box env-clickable env-bulk-btn ${this._bulkMode ? "env-bulk-btn--active" : ""}"
-          id="btn-bulk-mode" title="Sélection multiple : vendre, offrir ou retirer plusieurs bouteilles">
+          id="btn-bulk-mode" title="Sélection multiple : déplacer, vendre, offrir ou retirer plusieurs bouteilles">
           <span class="env-value">☑️ <span class="env-bulk-lbl">Sélection</span></span>
         </button>
       </div>`;
@@ -7117,6 +7714,7 @@ class MillesimeCard extends HTMLElement {
       <div class="bulk-bar" id="bulk-bar">
         <div class="bulk-info">${label}</div>
         <div class="bulk-actions">
+          <button type="button" class="bulk-btn bulk-btn--move" id="bulk-move" ${n === 0 ? "disabled" : ""}>🚚 Déplacer</button>
           <button type="button" class="bulk-btn bulk-btn--release" id="bulk-release" ${n === 0 ? "disabled" : ""}>🤝 Vendre / Offrir</button>
           <button type="button" class="bulk-btn bulk-btn--remove" id="bulk-remove" ${n === 0 ? "disabled" : ""}>🗑️ Retirer</button>
           <button type="button" class="bulk-btn bulk-btn--cancel" id="bulk-cancel" title="Quitter la sélection">✕</button>
@@ -7138,6 +7736,10 @@ class MillesimeCard extends HTMLElement {
     s.getElementById("bulk-release")?.addEventListener("click", () => {
       if (!this._bulkSel.size) return;
       this._openModal("release", { items: [...this._bulkSel.values()] });
+    });
+    s.getElementById("bulk-move")?.addEventListener("click", () => {
+      if (!this._bulkSel.size) return;
+      this._openModal("bulkmove", { items: [...this._bulkSel.values()] });
     });
     const btnRm = s.getElementById("bulk-remove");
     const btnRel = s.getElementById("bulk-release");
@@ -8134,7 +8736,7 @@ class MillesimeCard extends HTMLElement {
     });
 
     const cols  = rack.columns || 8;
-    const total = rack.slots || cols * (rack.shelves || 2);
+    const { total, depth } = this._rackGeom(rack);
     const isAlt  = rack.layout === "alternating";
     const isAlt2 = rack.layout === "alternating_2d";
     const isQc   = rack.layout === "quinconce";
@@ -8152,7 +8754,7 @@ class MillesimeCard extends HTMLElement {
       .map(([t, n]) => `<span class="type-count" style="color:${WINE_TYPES[t]?.color || "#C0392B"}">${n}x</span>`)
       .join("");
 
-    const _dot = (i, extraStyle = "") => {
+    const _dot = (i, extraStyle = "", extraCls = "") => {
       const entry   = slotMap[i];
       const wine    = entry?.wine || null;
       const slotIdx = entry?.slotIdx ?? -1;
@@ -8171,7 +8773,10 @@ class MillesimeCard extends HTMLElement {
       // v7.3.1 — même règle qu'en 3D : l'alternance tête-bêche repart de zéro à
       // chaque clayette (col2d), au lieu de courir sur l'index global (issue #14).
       const baseAlt = (isAlt && col2d % 2 === 1) || ((isAlt2 || isQc) && (shelf2d + col2d) % 2 === 1) ? 1 : 0;
-      const alt = (isAltL ? (baseAlt ^ orient2d) : orient2d) === 1;
+      // Profondeur : la rangée du fond est tête-bêche par rapport à celle de
+      // devant — c'est ce qui permet aux deux de se nicher l'une dans l'autre.
+      const rank2d = depth > 1 ? (shelf2d % depth) : 0;
+      const alt = ((isAltL ? baseAlt : 0) ^ orient2d ^ rank2d) === 1;
       const dotStyle = wine ? `--dot-glow:${wt.glow};opacity:${filtered ? 0.15 : 1}` : "";
       const isCircle = this._view === "dot";
 
@@ -8217,7 +8822,7 @@ class MillesimeCard extends HTMLElement {
       const labelsHtml = labelEls ? `<div class="dot-labels" style="height:${labelExtraH}px">${labelEls}</div>` : "";
       // La hauteur de cellule n'est plus imposée : elle découle de la hauteur réelle
       // (fluide) de la bouteille + des libellés. `grid-auto-rows:auto` s'en charge.
-      return `<div class="dot-cell${lm !== "none" ? " dot-cell--labeled" : ""}"${extraStyle ? ` style="${extraStyle}"` : ""}>${dotEl}${labelsHtml}</div>`;
+      return `<div class="dot-cell${lm !== "none" ? " dot-cell--labeled" : ""}${extraCls}"${extraStyle ? ` style="${extraStyle}"` : ""}>${dotEl}${labelsHtml}</div>`;
     };
 
     let dots = "";
@@ -8237,6 +8842,68 @@ class MillesimeCard extends HTMLElement {
           dots += _dot(i, `grid-column:${gc}/span 2`);
         }
       }
+    } else if (this._rackGeom(rack).kind === "x") {
+      // Le casier en X ne se range pas en grille : on dessine le cube, sa croix
+      // et les bouteilles vues par le bout, à leur place dans chaque triangle.
+      const xg = this._rackGeom(rack);
+      // Un seul rayon pour les quatre compartiments : même contenance, même diamètre.
+      const xR = xg.radius;
+      let pins = "";
+      [0, 1, 2, 3].forEach((t) => {
+        mmXPack(t, xg.rows).forEach((pt, k) => {
+          const i = t * xg.per + k;
+          const entry = slotMap[i];
+          const wine = entry?.wine || null;
+          const wt = wine ? (WINE_TYPES[wine.type] || WINE_TYPES.red) : null;
+          const hidden = wine && (
+            (this._filter !== "all" && wine.type !== this._filter) ||
+            (this._filterEvent !== "all" && (wine.event || "") !== this._filterEvent) ||
+            (this._occasionFilter && (wine.event || "") !== this._occasionFilter) ||
+            (this._selected && wine.id !== this._selected));
+          const selected = wine && wine.id === this._selected;
+          const bulk = !!(wine && this._bulkMode && this._bulkSel?.has(this._bulkKey(rack.id, i)));
+          const title = wine
+            ? `${wine.name}${wine.vintage ? " " + wine.vintage : ""} — ${this._slotLabel({ rack_id: rack.id, slot: i })}`
+            : `${this._slotLabel({ rack_id: rack.id, slot: i })} — cliquer pour ajouter`;
+          pins += `<g class="xr-slot${wine ? " xr-slot--filled" : " xr-slot--empty"}${selected ? " xr-slot--sel" : ""}${bulk ? " xr-slot--bulk" : ""}"
+              data-slot="${i}" data-rack-id="${esc(rack.id)}" data-wine-id="${esc(wine?.id || "")}"
+              data-slot-idx="${entry?.slotIdx ?? -1}" opacity="${hidden ? 0.15 : 1}">
+            <circle cx="${pt.x.toFixed(2)}" cy="${pt.y.toFixed(2)}" r="${pt.r.toFixed(2)}"
+              fill="${wine ? wt.color : "none"}"
+              stroke="${wine ? "rgba(255,255,255,0.35)" : "rgba(255,255,255,0.22)"}"
+              stroke-width="${wine ? 0.5 : 0.4}"${wine ? "" : ` stroke-dasharray="1.6 1.1"`}/>
+            ${wine ? `<circle cx="${(pt.x - pt.r * 0.3).toFixed(2)}" cy="${(pt.y - pt.r * 0.3).toFixed(2)}" r="${(pt.r * 0.3).toFixed(2)}" fill="#fff" opacity="0.18"/>` : ""}
+            <title>${esc(title)}</title>
+          </g>`;
+        });
+      });
+      dotsStyle = "display:block";
+      dots = `<svg class="xr-svg" viewBox="-3 -3 106 106" role="img"
+          aria-label="Casier en X — ${total} emplacement${total > 1 ? "s" : ""}">
+        <rect class="xr-box" x="0" y="0" width="100" height="100" rx="2"/>
+        <path class="xr-cross" d="M0 0 L100 100 M100 0 L0 100"/>
+        ${pins}
+      </svg>`;
+    } else if (depth > 1) {
+      // Clayette profonde : deux rangées par étagère. La rangée du fond est
+      // dessinée AU-DESSUS de celle de devant et décalée d'une demi-colonne —
+      // c'est ainsi qu'on lit une profondeur sur un écran plat, et aucune
+      // bouteille n'en cache une autre.
+      dotsStyle = `grid-template-columns:repeat(${cols * 2 + 1},1fr);grid-auto-rows:auto;padding-top:4px`;
+      const vrows = Math.ceil(total / cols);
+      const shelvesN = Math.ceil(vrows / depth);
+      for (let sh = 0; sh < shelvesN; sh++) {
+        for (const rank of [1, 0]) {                 // le fond d'abord, donc au-dessus
+          const vr = sh * depth + rank;
+          if (vr >= vrows) continue;
+          for (let col = 0; col < cols; col++) {
+            const i = vr * cols + col;
+            if (i >= total) break;
+            const gc = rank === 1 ? col * 2 + 2 : col * 2 + 1;
+            dots += _dot(i, `grid-column:${gc}/span 2`, rank === 1 ? " dot-cell--back" : "");
+          }
+        }
+      }
     } else {
       for (let i = 0; i < total; i++) dots += _dot(i);
     }
@@ -8245,8 +8912,13 @@ class MillesimeCard extends HTMLElement {
     // taille constante d'un casier à l'autre), centré — comme en 3D. Les ~72px
     // compensent les éléments fixes (compteurs, actions, gouttières).
     const ratio = maxCols ? Math.min(1, cols / maxCols) : 1;
+    // Habillage fixe du casier, qui ne suit pas le nombre de colonnes :
+    // marges du cadre + compteurs + gouttières, plus la colonne d'icônes quand
+    // l'édition est déverrouillée. Verrouillée, les 24 px d'icônes et leur
+    // gouttière sont rendus aux bouteilles.
+    const chromePx = this._racksLocked() ? 48 : 72;
     const widthStyle = ratio < 1
-      ? `width:calc((100% - 72px) * ${ratio.toFixed(3)} + 72px);align-self:center;`
+      ? `width:calc((100% - ${chromePx}px) * ${ratio.toFixed(3)} + ${chromePx}px);align-self:center;`
       : "";
     // Identité du casier : essence de bois (bordure + bandeau) et liseré d'accent ;
     // les casiers en fer forgé ont un bandeau métal sombre
@@ -8263,12 +8935,12 @@ class MillesimeCard extends HTMLElement {
         <div class="rack-frame" style="border-color:${isIron ? "#4A4A55" : st.wood.side}">
           <div class="rack-counters">${counters}</div>
           <div class="rack-dots" style="${dotsStyle}">${dots}</div>
+          ${this._racksLocked() ? "" : `
           <div class="rack-actions">
-            ${this._racksLocked() ? "" : `
             <button class="icon-btn" data-edit-rack="${esc(rack.id)}" title="Modifier">⚙</button>
             <button class="icon-btn" data-move-rack="${esc(rack.id)}" title="Déplacer le contenu">📦</button>
-            <button class="icon-btn" data-del-rack="${esc(rack.id)}"  title="Supprimer">✕</button>`}
-          </div>
+            <button class="icon-btn" data-del-rack="${esc(rack.id)}"  title="Supprimer">✕</button>
+          </div>`}
         </div>
         <div class="rack-label" style="${labelStyle}">
           <span>${esc(rack.name)}</span><span class="rack-pct" style="color:${st.wood.lt ? "#5F4A30" : st.wood.top}">${pct}%</span>
@@ -8286,8 +8958,8 @@ class MillesimeCard extends HTMLElement {
   async _swapViaTemp(src, tgt) {
     try {
       await this._hass.callService(DOMAIN, "swap_slots", {
-        wine_id_a: src.wineId, slot_idx_a: src.slotIdx,
-        wine_id_b: tgt.wineId, slot_idx_b: tgt.slotIdx,
+        wine_id_a: src.wineId, slot_idx_a: this._realSlotIdx(src.wineId, src.slotIdx),
+        wine_id_b: tgt.wineId, slot_idx_b: this._realSlotIdx(tgt.wineId, tgt.slotIdx),
       });
     } catch (err) {
       this._showToast("error", `Erreur permutation : ${err.message || JSON.stringify(err)}`);
@@ -8919,28 +9591,69 @@ class MillesimeCard extends HTMLElement {
       // et S = 1.06 — les formes plus fines s'emboîtent un peu plus, marge OK.
       const LAYER_DY = 0.66;                                   // hauteur d'une couche emboîtée
       const shelfStep = SHELF_DY + (levels - 1) * LAYER_DY;    // pas entre clayettes
-      const total = rack.slots || cols * (rack.shelves || 2) * levels;
+      const { total, depth } = this._rackGeom(rack);
       const shelves  = Math.ceil(total / cols);                // rangées virtuelles
-      const physShelves = Math.max(1, Math.ceil(shelves / levels));
+      const physShelves = Math.max(1, Math.ceil(shelves / (levels * depth)));
+      // Profondeur : deux rangs sur une clayette deux fois plus profonde. Le
+      // rang du fond recule, le rang de devant avance ; la planche suit.
+      const PLANK_DZ = depth > 1 ? 7.4 : 4.0;
+      const ROW_DZ   = depth > 1 ? 1.85 : 0;
+      // Casier en X : pas de grille. Les emplacements sont ceux du pavage des
+      // quatre triangles, vus de face — exactement ce qu'on voit du cube dans la
+      // vraie cave, les bouteilles pointant vers soi. Le reste de la boucle ne
+      // change pas : seules les coordonnées sont fournies autrement.
+      const xPack = (() => {
+        if (layout !== "x_rack") return null;
+        const xg = this._rackGeom(rack);
+        const R = xg.radius;                      // rayon commun, repère 0–100
+        const pts = [];
+        [0, 1, 2, 3].forEach((t) => {
+          mmXPack(t, xg.rows).forEach((pt) => pts.push(pt));
+        });
+        // Côté du cube : c'est le pavage qui le fixe, pas l'inverse. Un cercle
+        // de rayon R dans le repère 0–100 doit mesurer, une fois dans la scène,
+        // le rayon réel d'une bouteille — sinon elles se chevauchent ou flottent.
+        const XR_WORLD = SPACING / 2;             // même jeu que sur une clayette
+        return { pts, size: (XR_WORLD * 100) / R };
+      })();
       const orient = rack.orientation === "neck" ? 0 : 1;     // punt(piqûre)=1→retourné→piqûre devant ; neck(goulot)=0→défaut→goulot devant
       const tilt   = layout === "semi_lying";
       const TILT_A = 0.56;                                      // ~32° (semi-couché)
-      const halfW = (cols * SPACING) / 2;
+      const halfW = xPack ? xPack.size / 2 : (cols * SPACING) / 2;
       const yTop = yCursor;
       let occ = 0;
       const plankW = cols * SPACING + 1.1;
       const rackName = rack.name || `Casier ${fi + 1}`;
       const showPlate = this._labelMode === "plate" || this._labelMode === "both";
-      const st = this._rackLook(rack, fi);         // essence + accent + cadre du casier
+      const st0 = this._rackLook(rack, fi);        // essence + accent + cadre du casier
+      // Un cube en X n'a ni montants, ni toit, ni pieds, ni croisillons de
+      // casier : il a quatre parois et une croix. On neutralise donc les
+      // éléments de cadre, qui sinon se superposent au cube.
+      const st = (rack.layout === "x_rack")
+        ? { ...st0, posts: false, cross: false, panels: false, roof: false, feet: false }
+        : st0;
       const isIron = st.iron;                      // fer forgé : pas de bois du tout
       const wm = woodOf(st.wood);
       const plaqueEdge = new THREE.MeshStandardMaterial({ color: st.accent, roughness: 0.5, metalness: 0.2 });
 
       for (let r = 0; r < shelves; r++) {
         // Étagère physique + niveau dans la pile (niveau 0 = haut de pile)
-        const psh = Math.floor(r / levels), lv = r % levels;
-        const shelfY = yTop - psh * shelfStep - lv * LAYER_DY;
-        const isBase = lv === levels - 1;   // couche posée sur la planche
+        // Ordre des emplacements : le rang varie en premier, puis le niveau,
+        // puis l'étagère — même décomposition que _slotPos côté carte.
+        const rank = r % depth;
+        const rest = Math.floor(r / depth);
+        const psh = Math.floor(rest / levels), lv = rest % levels;
+        // Le pavage donne l'AXE de la bouteille ; shelfY est sa ligne de repos,
+        // c'est-à-dire un rayon plus bas. Sans ce décalage, le rang du haut
+        // sort du cube par le toit.
+        const shelfY = xPack
+          ? yTop - (xPack.pts[r] ? (xPack.pts[r].y / 100) * xPack.size : 0) - BOTTLE_R
+          : yTop - psh * shelfStep - lv * LAYER_DY;
+        // La planche est posée une seule fois par étagère physique : au rang
+        // de devant de la couche de base, sinon on empilerait deux planches.
+        // Un casier en X n'a aucune planche : ses bouteilles reposent dans les
+        // triangles, pas sur des clayettes.
+        const isBase = xPack ? false : (lv === levels - 1 && rank === 0);
         // v7.0.1 : pyramide — une couche sur deux (en partant de la base) est
         // décalée d'un demi-entraxe : les bouteilles reposent dans les creux
         const stackOff = (layout === "stacked" && ((levels - 1 - lv) % 2) === 1) ? SPACING / 2 : 0;
@@ -8950,7 +9663,7 @@ class MillesimeCard extends HTMLElement {
         // par étagère physique (sous la couche de base de la pile)
         if (isBase) {
         const plank = new THREE.Mesh(
-          new THREE.BoxGeometry(plankW, isIron ? 0.10 : PLANK_H, 4.0),
+          new THREE.BoxGeometry(plankW, isIron ? 0.10 : PLANK_H, PLANK_DZ),
           isIron ? ironMat : [wm.side, wm.side, wm.top, wm.side, wm.side, wm.side]
         );
         plank.position.set(0, shelfY - (isIron ? 0.05 : PLANK_H / 2), 0);
@@ -8987,10 +9700,14 @@ class MillesimeCard extends HTMLElement {
           const i = r * cols + c;
           if (i >= total) break;
           const entry = slotOf[`${rack.id}:${i}`];
-          const x    = -halfW + SPACING / 2 + c * SPACING + stackOff;
+          const x = xPack
+            ? (xPack.pts[r] ? ((xPack.pts[r].x / 100) - 0.5) * xPack.size : 0)
+            : -halfW + SPACING / 2 + c * SPACING + stackOff;
           // Pas de décalage avant/arrière : bouteilles parallèles, entièrement sur la
           // clayette (3.3 à 4.1 de long selon la forme pour 4.0 de profondeur)
-          const stag = 0;
+          // Rang avant devant, rang arrière au fond. Sur une clayette simple,
+          // les bouteilles restent centrées comme avant.
+          const stag = xPack ? 0 : (depth > 1 ? (rank === 0 ? ROW_DZ : -ROW_DZ) : 0);
           // Tête-bêche : parité de base + sens de départ (orient) ; côte à côte/semi : orient = sens commun
           // v7.3.1 — Tête-bêche : l'alternance repart de zéro à CHAQUE clayette.
           // Elle se calculait sur l'index global `i`, donc avec un nombre de
@@ -9002,7 +9719,9 @@ class MillesimeCard extends HTMLElement {
           const baseParity = layout === "alternating" ? c % 2
             : (layout === "alternating_2d" || layout === "quinconce") ? (r + c) % 2 : 0;
           const isAltLayout = layout === "alternating" || layout === "alternating_2d" || layout === "quinconce";
-          const parity = isAltLayout ? (baseParity ^ orient) : orient;
+          // Les deux rangs sont tête-bêche : goulots du fond vers l'arrière.
+          const parity = xPack ? orient
+            : ((isAltLayout ? (baseParity ^ orient) : orient) ^ (depth > 1 ? rank : 0));
 
           if (!entry) {
             // Même alignement au bord avant que les vraies bouteilles (la silhouette
@@ -9161,7 +9880,8 @@ class MillesimeCard extends HTMLElement {
         }
       }
 
-      const yBot = yTop - (physShelves - 1) * shelfStep - (levels - 1) * LAYER_DY;
+      const yBot = xPack ? yTop - xPack.size
+        : yTop - (physShelves - 1) * shelfStep - (levels - 1) * LAYER_DY;
 
       // ── Cadre du casier : éléments composables (montants / croisillons / toit /
       // caisson / pieds), tous rendus dans le matériau du casier (bois ou fer) ──
@@ -9219,6 +9939,33 @@ class MillesimeCard extends HTMLElement {
           addBeam(0.14, 0.55, 0.14, sx * px, frBot - 0.275, sz * pz);
       }
 
+      // Le cube et sa croix : quatre parois, deux diagonales. Les bouteilles
+      // reposent dans les quatre triangles ainsi formés.
+      if (xPack) {
+        const sz = xPack.size, hz = sz / 2;
+        const cyMid = (yTop + yBot) / 2;
+        const DZ = 3.4;                           // profondeur du cube
+        const TH = 0.16;                          // épaisseur des parois
+        const mat = isIron ? ironMat : [wm.side, wm.side, wm.top, wm.side, wm.side, wm.side];
+        const wall = (w, h, x, y) => {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, DZ), mat);
+          m.position.set(x, y, 0);
+          if (SHADOWS_3D_PCF) { m.castShadow = true; m.receiveShadow = true; }
+          scene.add(m);
+        };
+        wall(sz + TH * 2, TH, 0, yTop + TH / 2);          // paroi haute
+        wall(sz + TH * 2, TH, 0, yBot - TH / 2);          // paroi basse
+        wall(TH, sz, -hz - TH / 2, cyMid);                // paroi gauche
+        wall(TH, sz,  hz + TH / 2, cyMid);                // paroi droite
+        for (const sign of [1, -1]) {
+          const diag = new THREE.Mesh(
+            new THREE.BoxGeometry(sz * Math.SQRT2, 0.11, DZ * 0.92), mat);
+          diag.position.set(0, cyMid, 0);
+          diag.rotation.z = sign * Math.PI / 4;
+          if (SHADOWS_3D_PCF) { diag.castShadow = true; diag.receiveShadow = true; }
+          scene.add(diag);
+        }
+      }
       rackAnchors.push({ rack, fi, yTop, yBot, halfW, occ, total });
       // Casier suivant : sous la dernière étagère, avec un écart visuel
       // Espace réservé sous le casier pour ses repères (plaque/bulle) → espacement
@@ -9364,16 +10111,16 @@ class MillesimeCard extends HTMLElement {
         // v7.0.2 : rail ANCRÉ AU BORD DROIT de la carte (zone réservée RAIL_PX),
         // plus au bord du casier le plus large — les clayettes profitent de
         // toute la largeur. railMarginPx compense le centrage sur desktop large.
+        if (this._racksLocked()) return;    // pas de rail : rien à poser
         const pr = toPx(maxHalfW, yTop + 0.7, 0);
         const rail = document.createElement("div");
         rail.className = "t3-rail";
         rail.style.top = Math.max(4, pr.y - 50) + "px";
         rail.style.right = (railMarginPx + 6) + "px";
         rail.innerHTML = `
-          ${this._racksLocked() ? "" : `
           <button class="icon-btn" data-edit-rack="${esc(rack.id)}" title="Modifier">⚙</button>
           <button class="icon-btn" data-move-rack="${esc(rack.id)}" title="Déplacer le contenu">📦</button>
-          <button class="icon-btn" data-del-rack="${esc(rack.id)}" title="Supprimer">✕</button>`}`;
+          <button class="icon-btn" data-del-rack="${esc(rack.id)}" title="Supprimer">✕</button>`;
         stage.appendChild(rail);
       });
       this._bind3DOverlays(stage, data, wines);
@@ -9384,7 +10131,9 @@ class MillesimeCard extends HTMLElement {
     let railMarginPx = 0;                      // centrage desktop : décalage du rail (v7.0.2)
     // v7.0.2 : 48 → 40 px — réserve ajustée à la largeur réelle du rail,
     // la scène (donc les clayettes) récupère la différence
-    const RAIL_PX = 40;                        // zone réservée au rail d'actions
+    // Zone réservée au rail d'actions, à droite de la scène. Verrouillée,
+    // il n'y a plus de rail : la scène — donc les clayettes — récupère tout.
+    const RAIL_PX = this._racksLocked() ? 0 : 40;
     // Largeur de rendu PLAFONNÉE : au-delà, la scène ne s'étire plus (bouteilles
     // géantes sur desktop) — on garde l'échelle de ~MAX_W px et on CENTRE le casier
     // dans la largeur réelle. Sous MAX_W (mobile/colonne), marge = 0 → inchangé.
@@ -9667,7 +10416,7 @@ class MillesimeCard extends HTMLElement {
         Object.assign(tObj.userData, { slot: src.slot, rackId: src.rackId, base: srcBase });
         draw();
         this._hass.callService(DOMAIN, "move_slot", {
-          wine_id: src.wineId, slot_idx: src.slotIdx, rack_id: destRackId, slot: destSlot,
+          wine_id: src.wineId, slot_idx: this._realSlotIdx(src.wineId, src.slotIdx), rack_id: destRackId, slot: destSlot,
         }).then(() => this._fetchData())
           .catch((err) => {
             this._showToast("error", `Erreur : ${err.message || JSON.stringify(err)}`);
@@ -10027,7 +10776,7 @@ class MillesimeCard extends HTMLElement {
         const targetSlot = parseInt(dot.dataset.slot);
         const targetRack = dot.dataset.rackId;
         if (!wineId || isNaN(slotIdx) || isNaN(targetSlot)) return;
-        await this._callService("move_slot", { wine_id: wineId, slot_idx: slotIdx, rack_id: targetRack, slot: targetSlot });
+        await this._callService("move_slot", { wine_id: wineId, slot_idx: this._realSlotIdx(wineId, slotIdx), rack_id: targetRack, slot: targetSlot });
       });
     });
 
@@ -10096,7 +10845,7 @@ class MillesimeCard extends HTMLElement {
           });
         } else if (tgt.classList.contains("dot--empty")) {
           await this._callService("move_slot", {
-            wine_id: src.wineId, slot_idx: src.slotIdx,
+            wine_id: src.wineId, slot_idx: this._realSlotIdx(src.wineId, src.slotIdx),
             rack_id: tgt.dataset.rackId, slot: parseInt(tgt.dataset.slot),
           });
         }
@@ -10372,12 +11121,26 @@ const CARD_CSS = `<style>
   border-radius:10px 10px 0 0; padding:8px 9px; min-height:0;
 }
 .rack-counters { display:flex; flex-direction:column; align-items:flex-end; gap:1px; min-width:24px; }
+.mm-label--sm { font-size:0.82em; opacity:0.85; }
 .type-count { font-size:clamp(0.69em,1.1cqi,0.85em); font-weight:700; display:block; }
 .rack-actions { display:flex; flex-direction:column; gap:3px; margin-left:2px; }
 .icon-btn { background:none; border:none; cursor:pointer; font-size:clamp(0.85em,1.5cqi,1.05em); padding:2px; opacity:0.3; color:var(--cream); transition:opacity 0.15s; line-height:1; }
 .icon-btn:hover { opacity:1; }
 
 .rack-dots { display:grid; flex:1; gap:4px 3px; align-items:stretch; overflow:visible; }
+/* Rangée du fond : légèrement reculée et plus discrète. Elle reste parfaitement
+   cliquable — c'est une bouteille comme une autre, simplement moins accessible
+   dans la vraie cave. */
+.dot-cell--back { opacity:0.78; transform:scale(0.9); transform-origin:center bottom; }
+/* Casier en X : le cube et sa croix, les bouteilles vues par le bout. */
+.xr-svg { display:block; width:100%; height:auto; max-height:70vh; }
+.xr-box { fill:rgba(255,255,255,0.025); stroke:var(--wood-top,#8A6A42); stroke-width:1.4; }
+.xr-cross { stroke:var(--wood-top,#8A6A42); stroke-width:1.4; fill:none; stroke-linecap:round; }
+.xr-slot { cursor:pointer; }
+.xr-slot--filled:hover circle:first-child { stroke:#F4E6D6; stroke-width:1; }
+.xr-slot--sel circle:first-child { stroke:#F0C850; stroke-width:1.2; }
+.xr-slot--bulk circle:first-child { stroke:#F0C850; stroke-width:1.4; }
+.dot-cell--back:hover { opacity:1; }
 /* Le .dot occupe toute la cellule (cible tactile pleine largeur) ; le SVG à
    l'intérieur est plafonné et centré. Plus de hauteur fixe : elle suit la
    bouteille (fluide). */
@@ -10453,6 +11216,8 @@ const CARD_CSS = `<style>
 .bulk-btn:disabled { opacity:0.4; cursor:not-allowed; }
 .bulk-btn--release { background:linear-gradient(135deg,#8F6B20,#C9982B); border-color:#D8B25C; color:#181209; }
 .bulk-btn--release:hover:not(:disabled) { filter:brightness(1.08); }
+.bulk-btn--move { background:rgba(60,110,160,0.22); border-color:#3d6b96; color:#9ec8f0; }
+.bulk-btn--move:hover:not(:disabled) { background:rgba(60,110,160,0.36); }
 .bulk-btn--remove { background:rgba(160,30,30,0.22); border-color:#8c2a2a; color:#ff8e8e; }
 .bulk-btn--remove:hover:not(:disabled) { background:rgba(160,30,30,0.36); }
 .bulk-btn--cancel { background:var(--bg-2); color:var(--muted); padding:7px 10px; }
@@ -10616,6 +11381,11 @@ const CARD_CSS = `<style>
 .mp-dotn    { fill:#FFF; font-size:9px; font-weight:700; text-anchor:middle;
   pointer-events:none; paint-order:stroke; stroke:rgba(0,0,0,0.45); stroke-width:2.5px; }
 .mp-pin:hover .mp-dot { fill:#E74C3C; }
+/* Étiquette d'appellation : contour tracé AVANT le remplissage (paint-order),
+   sinon le texte devient illisible dès qu'il passe sur une punaise ou un fleuve. */
+.mp-lab { fill:#F4E6D6; font-size:11px; font-weight:600; paint-order:stroke;
+  stroke:rgba(8,10,12,0.85); stroke-width:3px; pointer-events:none; }
+.ml-sub { display:block; font-style:normal; font-size:0.82em; color:var(--muted); }
 
 .map-legend { position:absolute; left:10px; bottom:9px; display:flex; align-items:center;
   gap:14px; flex-wrap:wrap; padding:5px 10px; border-radius:9px;

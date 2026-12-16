@@ -188,6 +188,12 @@ add_rack:
       example: 3
     orientation:
       description: "Sens de départ : punt (piqûre devant) ou neck (goulot devant)"
+    depth:
+      description: "Rangées en profondeur (v7.6.0) : 1, ou 2 pour une clayette profonde où une bouteille se loge derrière l'autre"
+      example: 2
+    xrows:
+      description: "Casier en X (v7.6.0) : taille du cube, en rangs par compartiment (1 à 6) — soit 4, 12, 24, 40, 60 ou 84 bouteilles"
+      example: 3
 
 update_rack:
   name: Modifier un casier
@@ -210,6 +216,12 @@ update_rack:
       description: "Niveaux de superposition (2 à 4, disposition stacked)"
     orientation:
       description: Sens de départ
+    depth:
+      description: "Rangées en profondeur (v7.6.0) : 1, ou 2 pour une clayette profonde où une bouteille se loge derrière l'autre"
+      example: 2
+    xrows:
+      description: "Casier en X (v7.6.0) : taille du cube, en rangs par compartiment (1 à 6) — soit 4, 12, 24, 40, 60 ou 84 bouteilles"
+      example: 3
 
 swap_slots:
   name: Permuter deux emplacements
