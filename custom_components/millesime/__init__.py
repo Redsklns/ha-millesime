@@ -38,7 +38,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "7.6.0"
+VERSION   = "7.6.1"
 _SAVE_LOCK = threading.Lock()
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
@@ -346,6 +346,27 @@ def _cellar(d: dict, cellar_id: str | None = None) -> dict:
             if c.get("id") == cellar_id:
                 return c
     return cs[0]
+
+
+def _reorder_racks(racks: list[dict], rack_ids) -> list[dict]:
+    """Casiers d'une cave dans l'ordre demandé, du haut vers le bas (v7.6.1).
+
+    Tolérant par construction, parce que la liste vient d'un écran qui a pu
+    vieillir : un identifiant inconnu ou répété est ignoré, et un casier que la
+    liste ne cite pas (ajouté entre-temps depuis un autre appareil) n'est jamais
+    perdu — il garde son ordre relatif, à la suite. Aucun casier n'est créé ni
+    supprimé : le résultat est toujours une permutation de l'entrée.
+    """
+    if isinstance(rack_ids, str):
+        rack_ids = [p.strip() for p in rack_ids.split(",")]
+    by_id = {r.get("id"): r for r in racks}
+    out, seen = [], set()
+    for rid in rack_ids or []:
+        if rid in by_id and rid not in seen:
+            out.append(by_id[rid])
+            seen.add(rid)
+    out.extend(r for r in racks if r.get("id") not in seen)
+    return out
 
 
 def _all_racks(d: dict) -> list[dict]:
@@ -2328,6 +2349,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     dst_cellar.setdefault("racks", []).append(f)
         await _persist(d)
 
+    async def svc_reorder_racks(call: ServiceCall) -> None:
+        """Ordre des casiers d'une cave, du haut vers le bas (v7.6.1).
+
+        Demandé par gerardsamara : un casier ajouté se range en bas, et rien ne
+        permettait de le remonter. La cave visée est `cellar_id`, ou à défaut
+        celle du premier casier cité.
+        """
+        d = _get()
+        ids = call.data.get("rack_ids") or []
+        if isinstance(ids, str):
+            ids = [p.strip() for p in ids.split(",") if p.strip()]
+        cid = call.data.get("cellar_id")
+        cellar = next((c for c in _cellars(d) if c.get("id") == cid), None) if cid else None
+        if cellar is None and not cid:
+            cellar = next((c for c in _cellars(d)
+                           if any(r.get("id") in ids for r in c.get("racks", []))), None)
+        if cellar is None:
+            raise HomeAssistantError("Cave introuvable pour réordonner ses casiers")
+        cellar["racks"] = _reorder_racks(cellar.get("racks", []), ids)
+        await _persist(d)
+
     async def svc_remove_rack(call: ServiceCall) -> None:
         d = _get()
         fid = _call_rack_id(call)
@@ -3138,7 +3180,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, "add_rack",         svc_add_rack)
     hass.services.async_register(DOMAIN, "update_rack",      svc_update_rack)
     hass.services.async_register(DOMAIN, "remove_rack",      svc_remove_rack)
-    hass.services.async_register(DOMAIN, "add_wine",          svc_add_wine)
+    hass.services.async_register(DOMAIN, "reorder_racks",    svc_reorder_racks)
+    hass.services.async_register(DOMAIN, "add_wine",         svc_add_wine)
     hass.services.async_register(DOMAIN, "update_wine",       svc_update_wine)
     hass.services.async_register(DOMAIN, "add_slot",          svc_add_slot)
     hass.services.async_register(DOMAIN, "move_slot",         svc_move_slot)

@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.6.0";
+const MILLESIME_CARD_VERSION = "7.6.1";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -16,6 +16,8 @@ const MILLESIME_CARD_VERSION = "7.6.0";
 const GEMINI_FREE_TIER_DAILY_BUDGET = 500000;
 
 const DOMAIN = "millesime";
+// Clé des préférences rangées dans le compte Home Assistant (v7.6.1).
+const MM_USER_PREFS_KEY = "millesime";
 
 const WINE_TYPES = {
   red:       { color: "#C0392B", glow: "rgba(192,57,43,0.6)",   label: "Rouge",        emoji: "🔴" },
@@ -1571,12 +1573,72 @@ class MillesimeCard extends HTMLElement {
     // v7.3.0 — Verrouillage de l'édition des casiers (demandé par Usernet).
     // Une fois la cave décrite, les boutons Modifier / Déplacer / Supprimer
     // n'ont plus d'utilité quotidienne et exposent à une fausse manœuvre sur
-    // un tableau de bord tactile. Réglage par APPAREIL (comme le mode
-    // d'affichage ou l'espacement) : verrouiller la tablette du salon ne doit
-    // pas empêcher de réorganiser la cave depuis son ordinateur.
-    let rackLock = "0";
-    try { rackLock = localStorage.getItem("millesime-rack-lock") ?? "0"; } catch (e) {}
+    // un tableau de bord tactile. Jusqu'en 7.6.0, réglage par APPAREIL.
+    //
+    // v7.6.1 — le réglage suit désormais le COMPTE Home Assistant
+    // (frontend/get_user_data). Par appareil, il « s'oubliait » : l'app mobile
+    // change d'adresse entre la maison et l'extérieur, et chaque adresse a son
+    // propre localStorage. localStorage ne sert plus que de cache, pour que la
+    // cave s'affiche tout de suite dans le bon état avant la réponse du serveur.
+    let rackLock = null;
+    try { rackLock = localStorage.getItem("millesime-rack-lock"); } catch (e) {}
     this._rackLock = rackLock === "1";
+    this._rackLockStored = rackLock === "0" || rackLock === "1";   // choix fait avant la 7.6.1
+    this._rackLockTouched = false;   // l'utilisateur a basculé avant la réponse du serveur
+    this._userPrefs = null;          // préférences du compte HA (null = pas encore lues)
+    this._userPrefsOff = false;      // HA trop ancien ou refus : on reste par appareil
+  }
+
+  // ── Préférences du compte Home Assistant (v7.6.1) ─────────────────────────────
+  // Stockées par HA lui-même, par utilisateur : elles suivent le compte sur tous
+  // ses appareils et toutes ses adresses (locale, Nabu Casa…). Une tablette
+  // murale connectée avec un autre compte garde donc son propre réglage.
+  async _loadUserPrefs() {
+    if (this._userPrefsLoading) return;
+    this._userPrefsLoading = true;
+    let res;
+    try {
+      res = await this._hass.connection.sendMessagePromise(
+        { type: "frontend/get_user_data", key: MM_USER_PREFS_KEY });
+    } catch (e) {
+      this._userPrefsOff = true;          // on garde le réglage de l'appareil
+      return;
+    }
+    const v = res?.value;
+    const server = (v && typeof v === "object" && !Array.isArray(v)) ? { ...v } : {};
+    if (this._rackLockTouched) {
+      // Bascule faite pendant la lecture : elle est la plus récente, elle gagne.
+      this._userPrefs = { ...server, rack_lock: this._rackLock };
+      return;
+    }
+    this._userPrefs = server;
+    if (typeof server.rack_lock === "boolean") {
+      this._setRackLockLocal(server.rack_lock);
+    } else if (this._rackLockStored) {
+      // Reprise : le choix fait sur cet appareil avant la 7.6.1 devient celui du compte.
+      this._saveUserPrefs({ rack_lock: this._rackLock });
+    }
+  }
+
+  async _saveUserPrefs(patch) {
+    this._userPrefs = { ...(this._userPrefs || {}), ...patch };
+    if (this._userPrefsOff || !this._hass?.connection) return;
+    try {
+      await this._hass.connection.sendMessagePromise(
+        { type: "frontend/set_user_data", key: MM_USER_PREFS_KEY, value: this._userPrefs });
+    } catch (e) {
+      console.warn("[Millésime] préférences du compte non enregistrées :", e);
+    }
+  }
+
+  // Applique l'état du verrou à l'écran et dans le cache de l'appareil.
+  _setRackLockLocal(on) {
+    const changed = this._rackLock !== !!on;
+    this._rackLock = !!on;
+    try { localStorage.setItem("millesime-rack-lock", this._rackLock ? "1" : "0"); } catch (e) {}
+    if (!changed) return;
+    if (!this._modal) this._render();
+    else this._pendingRender = true;
   }
 
   /** Les boutons d'édition des casiers sont-ils masqués sur cet appareil ? */
@@ -1716,7 +1778,7 @@ class MillesimeCard extends HTMLElement {
     const themeChanged = this._hass?.themes !== hass.themes;
     const prevHass = this._hass;
     this._hass = hass;
-    if (first) { this._subscribeUpdates(); this._fetchData(); }
+    if (first) { this._subscribeUpdates(); this._fetchData(); this._loadUserPrefs(); }
     if (first || themeChanged) this._applyTheme();
     // Re-render léger si la valeur d'un capteur configuré a changé (zones T°/hygro)
     if (!first && !this._modal && prevHass) {
@@ -2169,6 +2231,7 @@ class MillesimeCard extends HTMLElement {
 
   _openModal(type, opts = {}) {
     this._closeModal();
+    this._modalType = type;
     // v7.0.1 / v7.1.2 : ouvrir une fiche de vin quitte TOUTE surbrillance en
     // cours — la localisation d'une bouteille (_selected) ET le filtre d'occasion
     // (_occasionFilter, qui grise les bouteilles hors occasion). C'était la seule
@@ -2197,7 +2260,7 @@ class MillesimeCard extends HTMLElement {
     const box = document.createElement("div");
     box.className = "mm-box" + ((type === "bottlelist" || type === "racklist") ? " mm-box-wide" : "");
 
-    if (type === "rack")     box.innerHTML = this._rackFormHTML(opts.rack);
+    if (type === "rack")     box.innerHTML = this._rackFormHTML(opts.rack, opts);
     if (type === "bottle")    box.innerHTML = this._bottleFormHTML(opts.wine, opts.slot);
     if (type === "detail")    box.innerHTML = this._detailHTML(opts.wine);
     if (type === "duplicate") box.innerHTML = this._addSlotFormHTML(opts.wine);
@@ -2218,6 +2281,7 @@ class MillesimeCard extends HTMLElement {
     if (type === "bulkmove") box.innerHTML = this._bulkMoveHTML(opts.items);
     if (type === "sensors")   box.innerHTML = this._sensorsHTML();
     if (type === "cellars")   box.innerHTML = this._cellarsHTML();
+    if (type === "racks")     box.innerHTML = this._racksHTML();
     if (type === "sommelier") box.innerHTML = this._sommelierHTML();
     if (type === "envhistory") box.innerHTML = this._envHistoryHTML(opts.entity, opts.kind);
 
@@ -2228,7 +2292,7 @@ class MillesimeCard extends HTMLElement {
     overlay.addEventListener("click", (e) => { if (e.target === overlay) this._closeModal(); });
     box.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => this._closeModal()));
 
-    if (type === "rack")     this._bindRackForm(box, opts.rack);
+    if (type === "rack")     this._bindRackForm(box, opts.rack, opts);
     if (type === "bottle")    this._bindBottleForm(box, opts.wine, opts.slot);
     if (type === "detail")    this._bindDetailButtons(box, opts.wine);
     if (type === "detail")    this._bindGloss(box);   // glossaires ℹ️ arômes/structure (v7.1.0)
@@ -2244,6 +2308,7 @@ class MillesimeCard extends HTMLElement {
     if (type === "tastingedit") this._bindTastingEdit(box, opts.entry);
     if (type === "journal")   this._bindJournal(box);
     if (type === "cellars")   this._bindCellars(box);
+    if (type === "racks")     this._bindRacks(box);
     if (type === "sommelier") this._bindSommelier(box);
     if (type === "search")    this._bindSearchModal(box);
     if (type === "bottlelist") this._bindBottleList(box);
@@ -2257,6 +2322,7 @@ class MillesimeCard extends HTMLElement {
   }
 
   _closeModal() {
+    this._modalType = null;
     this._modal?.remove();      this._modal      = null;
     this._modalStyle?.remove(); this._modalStyle = null;
     if (this._pendingRender) { this._pendingRender = false; this._render(); }
@@ -2264,7 +2330,7 @@ class MillesimeCard extends HTMLElement {
 
   // ── HTML formulaire casier ─────────────────────────────────────────────────────
 
-  _rackFormHTML(rack) {
+  _rackFormHTML(rack, opts = {}) {
     const next  = (this._data?.cellar?.racks?.length || 0) + 1;
     const isEdit = !!rack;
     const cellars = this._data?.cellars || [];
@@ -2327,6 +2393,7 @@ class MillesimeCard extends HTMLElement {
           </select>
           <div class="mm-hint">Clayette profonde : les bouteilles du fond se logent dans les creux de celles de devant, tête-bêche. La capacité double, et chaque emplacement indique son rang — la bouteille du fond ne se sort pas sans bouger celle de devant.</div>
         </div>
+        <div class="mm-geo-warn" id="fl-geo-warn" role="alert" style="display:none"></div>
         <div class="mm-field" id="fl-levels-field" style="display:${rack?.layout === "stacked" ? "block" : "none"}">
           <label class="mm-label">Niveaux par clayette</label>
           <select class="mm-input" id="fl-levels">
@@ -2345,7 +2412,9 @@ class MillesimeCard extends HTMLElement {
         ${this._rackStyleFieldsHTML(rack)}
       </div>
       <div class="mm-footer">
-        <button class="mm-btn mm-btn-ghost" data-close>Annuler</button>
+        ${opts.back === "racks"
+          ? `<button class="mm-btn mm-btn-ghost" id="fl-back">← Casiers</button>`
+          : `<button class="mm-btn mm-btn-ghost" data-close>Annuler</button>`}
         <button class="mm-btn mm-btn-primary" id="fl-submit">${isEdit ? "Enregistrer" : "Créer le casier"}</button>
       </div>`;
   }
@@ -2388,7 +2457,10 @@ class MillesimeCard extends HTMLElement {
         </div>`;
   }
 
-  _bindRackForm(box, rack) {
+  _bindRackForm(box, rack, opts = {}) {
+    // v7.6.1 : ouvert depuis Options › Casiers, on y revient après coup.
+    const back = opts.back === "racks";
+    box.querySelector("#fl-back")?.addEventListener("click", () => this._openModal("racks"));
     box.querySelector("#fl-submit").addEventListener("click", async () => {
       const name   = box.querySelector("#fl-name").value.trim() || "Nouveau casier";
       const cols   = parseInt(box.querySelector("#fl-cols").value) || 8;
@@ -2409,14 +2481,16 @@ class MillesimeCard extends HTMLElement {
       const levels = layout === "stacked"
         ? (parseInt(box.querySelector("#fl-levels")?.value) || 2) : 1;
       const targetCellar = box.querySelector("#fl-cellar")?.value || this._cellarId || undefined;
+      let ok;
       if (rack) {
-        await this._callService("update_rack", { rack_id: rack.id, cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, style });
+        ok = await this._callService("update_rack", { rack_id: rack.id, cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, style });
       } else {
         const slots = layout === "x_rack"
           ? mmXTotal(xrows)
           : cols * shelves * levels * depth;
-        await this._callService("add_rack", { cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, slots, style });
+        ok = await this._callService("add_rack", { cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, slots, style });
       }
+      if (ok && back) this._openModal("racks");
     });
 
     // Textes informatifs dynamiques (disposition + libellé/aide orientation)
@@ -2441,7 +2515,7 @@ class MillesimeCard extends HTMLElement {
       if (hintL) hintL.textContent = LAYOUT_HINTS[v] || "";
       if (levelsField) levelsField.style.display = v === "stacked" ? "block" : "none";
       // Le casier en X n'a ni colonne, ni étagère, ni profondeur : ces réglages
-      // disparaissent au profit des quatre capacités.
+      // disparaissent au profit de la taille du cube.
       const isX = v === "x_rack";
       const xcapsField = box.querySelector("#fl-xcaps-field");
       if (xcapsField) xcapsField.style.display = isX ? "block" : "none";
@@ -2468,6 +2542,49 @@ class MillesimeCard extends HTMLElement {
     };
     layoutSel?.addEventListener("change", refresh);
     refresh();
+
+    // v7.6.1 — Alerte avant de changer la forme d'un casier qui contient des
+    // bouteilles. Chacune garde son NUMÉRO d'emplacement ; si la profondeur
+    // change, ce numéro tombe ailleurs (devant ↔ derrière), et si la capacité
+    // baisse, les derniers numéros n'ont plus de place à l'écran. Rien n'est
+    // perdu côté données, mais mieux vaut le dire AVANT d'enregistrer.
+    const warn = box.querySelector("#fl-geo-warn");
+    const placed = rack
+      ? this._allWines().flatMap(w => (w.slots || []).filter(sl => sl.rack_id === rack.id))
+      : [];
+    const curDepth = Math.max(1, Math.min(2, parseInt(rack?.depth, 10) || 1));
+    const geoWarn = () => {
+      if (!warn) return;
+      if (!rack || !placed.length) { warn.style.display = "none"; return; }
+      const v = layoutSel.value;
+      const isX = v === "x_rack";
+      const cols = parseInt(box.querySelector("#fl-cols")?.value) || 8;
+      const shelves = parseInt(box.querySelector("#fl-shelves")?.value) || 2;
+      const levels = v === "stacked" ? (parseInt(box.querySelector("#fl-levels")?.value) || 2) : 1;
+      const depth = Math.max(1, Math.min(2, parseInt(box.querySelector("#fl-depth")?.value, 10) || 1));
+      const total = isX ? mmXTotal(mmXSize(box.querySelector("#fl-xrows")?.value)) : cols * shelves * levels * depth;
+      const n = placed.length;
+      const lost = placed.filter(sl => (sl.slot ?? 0) >= total).length;
+      const msgs = [];
+      if (!isX && depth !== curDepth) {
+        const rangs = `${depth} rangée${depth > 1 ? "s" : ""}`;
+        msgs.push(n > 1
+          ? `Ce casier contient ${n} bouteilles. En passant à ${rangs}, chacune garde son numéro d'emplacement mais change de place à l'écran${depth > 1 ? " : une partie passe au rang arrière" : ""}.`
+          : `Ce casier contient 1 bouteille. En passant à ${rangs}, elle garde son numéro d'emplacement mais change de place à l'écran${depth > 1 ? ", parfois au rang arrière" : ""}.`);
+      }
+      if (lost) {
+        msgs.push(`${lost} bouteille${lost > 1 ? "s n'auront" : " n'aura"} plus de place dans le casier (${total} emplacements).`);
+      }
+      if (!msgs.length) { warn.style.display = "none"; return; }
+      warn.innerHTML = `⚠️ ${msgs.map(esc).join(" ")}<br>Pour garder ${n > 1 ? "chaque bouteille à sa place" : "la bouteille à sa place"}, créez plutôt un nouveau casier puis déplacez-${n > 1 ? "les" : "la"} avec <b>Sélection › 🚚 Déplacer</b>.`;
+      warn.style.display = "block";
+    };
+    ["#fl-depth", "#fl-layout", "#fl-cols", "#fl-shelves", "#fl-levels", "#fl-xrows"].forEach((sel) => {
+      const el = box.querySelector(sel);
+      el?.addEventListener("change", geoWarn);
+      el?.addEventListener("input", geoWarn);
+    });
+    geoWarn();
   }
 
   // ── HTML formulaire bouteille ──────────────────────────────────────────────────
@@ -5652,6 +5769,134 @@ class MillesimeCard extends HTMLElement {
     });
   }
 
+  // ── Options › Casiers : ordre et réglages (v7.6.1) ──────────────────────────
+  // Demandé par gerardsamara : un casier ajouté se range toujours en bas, et
+  // rien ne permettait de le remonter. Cette fenêtre liste les casiers de chaque
+  // cave dans l'ordre d'affichage, du haut vers le bas, avec ▲ ▼ pour les
+  // déplacer et ⚙️ pour les régler. Elle reste accessible casiers verrouillés :
+  // le verrou protège la cave d'une fausse manœuvre au doigt, pas les Options.
+  _racksHTML() {
+    const cellars = (this._data?.cellars || []).filter(Boolean);
+    const LAYOUT = {
+      side_by_side: "Côte à côte", alternating: "Tête-bêche", alternating_2d: "Tête-bêche alterné",
+      quinconce: "Quinconce", semi_lying: "Semi-couché", stacked: "Superposition", x_rack: "Casier en X",
+    };
+    const occ = {};
+    for (const w of this._allWines()) for (const s of (w.slots || [])) occ[s.rack_id] = (occ[s.rack_id] || 0) + 1;
+    const many = cellars.length > 1;
+    const section = (c) => {
+      const racks = c.racks || [];
+      const rows = racks.length === 0
+        ? `<div class="mm-rk-empty">Aucun casier dans cette cave.</div>`
+        : racks.map((r, i) => {
+            const geo = this._rackGeom(r);
+            const n = occ[r.id] || 0;
+            const desc = [LAYOUT[r.layout] || LAYOUT.side_by_side];
+            if (geo.kind !== "x") {
+              desc.push(`${geo.cols} × ${geo.shelves}`);
+              if (geo.levels > 1) desc.push(`${geo.levels} niveaux`);
+              if (geo.depth > 1) desc.push("2 rangées");
+            }
+            desc.push(`${n}/${geo.total} bouteilles`);
+            return `
+            <div class="mm-rk-row" data-rk="${esc(r.id)}" data-cid="${esc(c.id)}">
+              <span class="mm-rk-pos">${i + 1}</span>
+              <span class="mm-rk-txt"><b>${esc(r.name || `Casier ${i + 1}`)}</b><small>${esc(desc.join(" · "))}</small></span>
+              <button type="button" class="mm-rk-btn" data-rk-up title="Monter" aria-label="Monter ${esc(r.name || "")}" ${i === 0 ? "disabled" : ""}>▲</button>
+              <button type="button" class="mm-rk-btn" data-rk-down title="Descendre" aria-label="Descendre ${esc(r.name || "")}" ${i === racks.length - 1 ? "disabled" : ""}>▼</button>
+              <button type="button" class="mm-rk-btn" data-rk-edit title="Modifier" aria-label="Modifier ${esc(r.name || "")}">⚙️</button>
+            </div>`;
+          }).join("");
+      return `
+        <div class="mm-rk-cave">
+          ${many ? `<div class="mm-rk-cave-name">🏰 ${esc(c.name || "Cave")}${c.id === this._cellarId ? ` <small>· affichée</small>` : ""}</div>` : ""}
+          ${rows}
+        </div>`;
+    };
+    return `
+      <div class="mm-header">
+        <span class="mm-title">🗄️ Casiers</span>
+        <button class="mm-close" data-close>✕</button>
+      </div>
+      <div class="mm-body">
+        <p class="mm-hint" style="margin-bottom:12px">Du haut vers le bas, dans l'ordre de la cave. ▲ ▼ déplacent un casier ; ses bouteilles le suivent.</p>
+        <div class="mm-rk-list">${cellars.map(section).join("")}</div>
+      </div>
+      <div class="mm-footer">
+        <button class="mm-btn mm-btn-ghost" data-close>Fermer</button>
+        <button class="mm-btn mm-btn-primary" id="rk-add">➕ Ajouter un casier</button>
+      </div>`;
+  }
+
+  _bindRacks(box) {
+    box.querySelectorAll(".mm-rk-row").forEach((row) => {
+      const rid = row.dataset.rk, cid = row.dataset.cid;
+      row.querySelector("[data-rk-up]")?.addEventListener("click", () => this._moveRackOrder(cid, rid, -1, "up"));
+      row.querySelector("[data-rk-down]")?.addEventListener("click", () => this._moveRackOrder(cid, rid, +1, "down"));
+      row.querySelector("[data-rk-edit]")?.addEventListener("click", () => {
+        const rack = (this._data?.cellars || []).find(c => c.id === cid)?.racks?.find(r => r.id === rid);
+        if (rack) this._openModal("rack", { rack, back: "racks" });
+      });
+    });
+    box.querySelector("#rk-add")?.addEventListener("click", () => this._openModal("rack", { back: "racks" }));
+  }
+
+  // Redessine la fenêtre Casiers sur place (sans la refermer) et rend le focus
+  // au bouton qui vient de servir — on enchaîne volontiers ▲ ▲ ▲.
+  _refreshRacksModal(focusRid, focusDir) {
+    if (this._modalType !== "racks" || !this._modal) return;
+    const box = this._modal.querySelector(".mm-box");
+    if (!box) return;
+    const scroll = box.querySelector(".mm-body")?.scrollTop || 0;
+    box.innerHTML = this._racksHTML();
+    box.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => this._closeModal()));
+    this._bindRacks(box);
+    const body = box.querySelector(".mm-body");
+    if (body) body.scrollTop = scroll;
+    if (focusRid) {
+      const row = [...box.querySelectorAll(".mm-rk-row")].find(r => r.dataset.rk === focusRid);
+      let btn = row?.querySelector(focusDir === "up" ? "[data-rk-up]" : "[data-rk-down]");
+      if (btn?.disabled) btn = row.querySelector(focusDir === "up" ? "[data-rk-down]" : "[data-rk-up]");
+      btn?.focus();
+    }
+  }
+
+  // Monte ou descend un casier d'un cran dans sa cave.
+  // L'écran change tout de suite ; les envois partent un par un, dans l'ordre
+  // des clics, chacun avec l'ordre COMPLET voulu — le dernier arrivé a donc
+  // toujours raison. On ne relit le serveur qu'une fois la file vide, pour ne
+  // pas faire revenir en arrière un écran qui a déjà pris de l'avance.
+  _moveRackOrder(cid, rid, delta, dir) {
+    const cellar = (this._data?.cellars || []).find(c => c.id === cid);
+    const racks = cellar?.racks || [];
+    const i = racks.findIndex(r => r.id === rid);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= racks.length) return;
+    const next = racks.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    cellar.racks = next;
+    if (this._data.cellar && this._data.cellar.id === cid && this._data.cellar !== cellar) this._data.cellar.racks = next;
+    this._pendingRender = true;            // la cave derrière se redessine à la fermeture
+    this._refreshRacksModal(rid, dir);
+    const ids = next.map(r => r.id);
+    this._rackOrderPending = (this._rackOrderPending || 0) + 1;
+    this._rackOrderQ = (this._rackOrderQ || Promise.resolve()).then(async () => {
+      try {
+        await this._hass.callService(DOMAIN, "reorder_racks", { cellar_id: cid, rack_ids: ids });
+      } catch (err) {
+        this._rackOrderFailed = true;
+        this._showToast("error", `Ordre non enregistré : ${err?.message || err}`);
+      }
+      if (--this._rackOrderPending > 0) return;
+      const failed = this._rackOrderFailed;
+      this._rackOrderFailed = false;
+      await this._fetchData();             // l'état du serveur fait foi
+      this._refreshRacksModal();
+      if (!failed) this._showToast("success", "Ordre des casiers enregistré ✓");
+    });
+    return this._rackOrderQ;
+  }
+
   _sensorsHTML() {
     const cellar = this._data?.cellar || {};
     return `
@@ -6504,6 +6749,10 @@ class MillesimeCard extends HTMLElement {
             <span class="mm-opt-emoji">🎨</span>
             <span class="mm-opt-txt"><b>Personnalisation</b><small>Icônes des boutons « À ouvrir » et « Sommelier »</small></span>
           </button>
+          <button class="mm-opt-item" id="btn-racks">
+            <span class="mm-opt-emoji">🗄️</span>
+            <span class="mm-opt-txt"><b>Casiers</b><small>Ordre du haut vers le bas, et réglages de chaque casier</small></span>
+          </button>
           <button class="mm-opt-item" id="btn-cellars">
             <span class="mm-opt-emoji">🏰</span>
             <span class="mm-opt-txt"><b>Gérer les caves</b><small>Ajouter, renommer ou supprimer des caves</small></span>
@@ -6568,7 +6817,7 @@ class MillesimeCard extends HTMLElement {
           <div class="mm-opt-item mm-opt-static">
             <div class="mm-opt-row">
               <span class="mm-opt-emoji">\u{1F512}</span>
-              <span class="mm-opt-txt"><b>Édition des casiers</b><small>Masque Modifier / Déplacer / Supprimer sur la cave (mémorisé sur cet appareil)</small></span>
+              <span class="mm-opt-txt"><b>Édition des casiers</b><small>Masque Modifier / Déplacer / Supprimer sur la cave (mémorisé pour votre compte Home Assistant, sur tous vos appareils)</small></span>
             </div>
             <div class="seg3" id="seg-racklock" role="group" aria-label="Édition des casiers">
               <button type="button" class="seg3-btn ${!this._rackLock ? "active" : ""}" data-mode="off">\u{1F513}<span class="seg3-lbl">Déverrouillée</span></button>
@@ -6662,8 +6911,10 @@ class MillesimeCard extends HTMLElement {
     );
     box.querySelectorAll("#seg-racklock .seg3-btn").forEach((btn) =>
       btn.addEventListener("click", () => {
+        this._rackLockTouched = true;
         this._rackLock = btn.dataset.mode === "on";
         try { localStorage.setItem("millesime-rack-lock", this._rackLock ? "1" : "0"); } catch (err) {}
+        this._saveUserPrefs({ rack_lock: this._rackLock });   // v7.6.1 : suit le compte HA
         box.querySelectorAll("#seg-racklock .seg3-btn").forEach(b => b.classList.toggle("active", b === btn));
         // La cave est derrière la fenêtre d'options : on la redessine tout de
         // suite pour que l'effet soit visible sans refermer puis rouvrir.
@@ -6746,6 +6997,7 @@ class MillesimeCard extends HTMLElement {
       });
     });
     box.querySelector("#btn-cellars")?.addEventListener("click", () => this._openModal("cellars"));
+    box.querySelector("#btn-racks")?.addEventListener("click", () => this._openModal("racks"));
     box.querySelector("#btn-custom")?.addEventListener("click", () => this._openModal("custom"));   // v7.1.0
     box.querySelector("#btn-sensors")?.addEventListener("click", () => this._openModal("sensors"));
   }
@@ -11951,6 +12203,33 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-cave-btn { background:none; border:1px solid var(--mm-border); border-radius:8px; padding:6px 8px; cursor:pointer; font-size:1em; transition:border-color 0.13s; }
 .mm-cave-btn:hover { border-color:var(--mm-accent); }
 .mm-cave-btn--off { opacity:0.3; cursor:not-allowed; }
+/* Options › Casiers (v7.6.1) */
+.mm-rk-list { display:flex; flex-direction:column; gap:14px; }
+.mm-rk-cave { display:flex; flex-direction:column; gap:8px; }
+.mm-rk-cave-name { font-size:0.8em; font-weight:600; color:var(--mm-muted); letter-spacing:0.02em; }
+.mm-rk-cave-name small { font-weight:400; }
+.mm-rk-row {
+  display:grid; grid-template-columns:auto 1fr auto auto auto; align-items:center; gap:8px;
+  padding:9px 10px; border:1px solid var(--mm-border); border-radius:12px; background:var(--mm-bg2);
+}
+.mm-rk-pos {
+  width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  font-size:0.74em; font-weight:700; color:var(--mm-accent); border:1px solid var(--mm-accent);
+}
+.mm-rk-txt { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.mm-rk-txt b { font-size:0.9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mm-rk-txt small { font-size:0.72em; color:var(--mm-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mm-rk-btn {
+  min-width:36px; min-height:36px; background:none; border:1px solid var(--mm-border); border-radius:8px;
+  cursor:pointer; font-size:0.9em; color:var(--mm-text); transition:border-color 0.13s;
+}
+.mm-rk-btn:hover:not(:disabled) { border-color:var(--mm-accent); }
+.mm-rk-btn:disabled { opacity:0.25; cursor:default; }
+.mm-rk-empty { font-size:0.8em; color:var(--mm-muted); font-style:italic; padding:6px 2px; }
+.mm-geo-warn {
+  margin:-4px 0 14px; padding:9px 11px; border-radius:10px; font-size:0.8em; line-height:1.45;
+  background:rgba(214,150,40,0.12); border:1px solid rgba(214,150,40,0.55); color:var(--mm-text);
+}
 .mm-opt-emoji { font-size:1.35em; flex-shrink:0; }
 .mm-opt-txt { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
 .mm-opt-txt b { font-size:0.92em; }

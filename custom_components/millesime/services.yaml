@@ -246,6 +246,21 @@ remove_rack:
       description: ID du casier
       required: true
 
+reorder_racks:
+  name: Réordonner les casiers
+  description: >-
+    Range les casiers d'une cave dans l'ordre donné, du haut vers le bas.
+    Un casier absent de la liste garde sa place, à la suite ; aucun casier
+    n'est créé ni supprimé.
+  fields:
+    rack_ids:
+      description: IDs des casiers, du haut vers le bas (liste, ou texte séparé par des virgules)
+      required: true
+      example: '["r2", "r1"]'
+    cellar_id:
+      description: ID de la cave (par défaut, la cave du premier casier cité)
+      example: "main"
+
 duplicate_bottle:
   name: Dupliquer une bouteille
   description: Duplique une bouteille vers un autre emplacement.

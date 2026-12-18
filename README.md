@@ -20,6 +20,8 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Dispositions** : côte à côte, tête-bêche, tête-bêche alterné, quinconce, semi-couché, superposition (2 à 4 niveaux **empilés en pyramide**, comme en vraie cave), et **casier en X**
 - **Rangement en profondeur** : clayette profonde où une bouteille se loge derrière l'autre, tête-bêche — capacité doublée, et chaque emplacement indique son rang
 - **Casier en X** : cube barré d'une croix, quatre compartiments triangulaires, bouteilles vues par le bout et **empilées comme dans le vrai meuble** — 4, 12, 24, 40, 60 ou 84 bouteilles
+- **Ordre des casiers** 🗄️ : ⚙️ Options › Casiers liste les casiers de chaque cave du haut vers le bas — ▲ ▼ pour les ranger, ⚙️ pour les régler
+- **Verrouillage de l'édition** 🔒 : masque les boutons Modifier / Déplacer / Supprimer sur la cave ; mémorisé pour votre compte Home Assistant, sur tous vos appareils
 - **Espacement des clayettes réglable** ↕️ (60–180 %, vue 3D) : slider dans ⚙️ Options → Mode d'affichage, appliqué en direct
 - **Glisser-déposer** (souris ET tactile) : déplacer une bouteille sur une case vide, ou la **permuter** avec une bouteille déjà en place — fonctionne même cave pleine
 - **Responsive par largeur de carte** (container queries) : la carte s'adapte à sa colonne, pas à l'écran — utilisable en pleine largeur, demi-colonne ou panneau latéral
@@ -146,6 +148,13 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.6.1] — 2026-12
+Ranger les casiers dans le bon ordre, et un verrou qui tient.
+
+- ✨ **Options › Casiers** (demandé par gerardsamara) — un casier ajouté se rangeait toujours en bas de la cave, et rien ne permettait de le remonter. Une nouvelle ligne des Options liste les casiers de chaque cave, du haut vers le bas : ▲ ▼ les déplacent (leurs bouteilles suivent), ⚙️ ouvre leur réglage puis ramène à la liste. Elle reste accessible casiers verrouillés : le verrou protège la cave d'une fausse manœuvre au doigt, pas les Options. Nouveau service `millesime.reorder_racks`, utilisable aussi en automatisation
+- 🔧 **Le verrou des casiers ne s'oublie plus** — il était gardé dans le navigateur, et l'app mobile change d'adresse entre la maison et l'extérieur : chaque adresse ayant sa propre mémoire, le casier se retrouvait déverrouillé. Le réglage suit maintenant votre **compte Home Assistant**, sur tous vos appareils. Un appareil verrouillé avant la mise à jour le reste, et son choix est repris pour le compte
+- ✨ **Alerte avant de changer la forme d'un casier rempli** — passer une clayette à deux rangées garde le numéro de chaque bouteille, qui change donc de place à l'écran ; réduire les colonnes ou la taille d'un cube peut laisser des bouteilles sans place visible. L'éditeur le dit désormais avant d'enregistrer, et indique comment garder chaque bouteille à sa place (nouveau casier, puis Sélection › 🚚 Déplacer)
+
 ### [7.6.0] — 2026-12
 L'étage qui manquait entre un pays et un château.
 
@@ -202,7 +211,7 @@ Sortie groupée de bouteilles, journal des ventes et cadeaux, transfert de casie
 - ✨ **Sortir plusieurs bouteilles d'un coup** (contribution [@gsabbe](https://github.com/gsabbe)) — sur un vin présent en plusieurs exemplaires, retirer N bouteilles imposait N allers-retours : cases à cocher sur la fiche, et sélection multiple directement sur la cave pour composer un carton de vins différents. L'opération est atomique : tout passe, ou rien
 - ✨ **Journal « Ventes & Cadeaux »** (contribution [@gsabbe](https://github.com/gsabbe)) — il n'existait rien entre « 🍷 J'ai bu » et « 🗑 Retirer » pour tracer une bouteille vendue ou offerte. Le journal gagne un second onglet, avec destinataire, montant de la vente, valeur estimée et commentaire
 - ✨ **Transférer un casier d'une cave à l'autre** (contribution [@gsabbe](https://github.com/gsabbe)) — le formulaire du casier indique désormais dans quelle cave il se trouve et permet d'en changer, bouteilles comprises. Jusqu'ici supprimer une cave non vide demandait de vider ses casiers à la main, sans moyen de les déplacer
-- ✨ **Verrouillage de l'édition des casiers** (demandé par Usernet) — une fois la cave décrite, les boutons Modifier / Déplacer / Supprimer n'ont plus d'utilité quotidienne et exposent à une fausse manœuvre sur une tablette. Un réglage dans ⚙️ Options les masque. Le réglage est propre à chaque appareil : verrouiller la tablette du salon n'empêche pas de réorganiser la cave depuis son ordinateur
+- ✨ **Verrouillage de l'édition des casiers** (demandé par Usernet) — une fois la cave décrite, les boutons Modifier / Déplacer / Supprimer n'ont plus d'utilité quotidienne et exposent à une fausse manœuvre sur une tablette. Un réglage dans ⚙️ Options les masque. Le réglage est propre à chaque appareil : verrouiller la tablette du salon n'empêche pas de réorganiser la cave depuis son ordinateur *(depuis la 7.6.1, il suit le compte Home Assistant)*
 
 ### [7.2.0] — 2026-12
 Performances du scan photo, fiabilité 3D et deux correctifs d'affichage signalés sur le forum.
