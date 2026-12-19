@@ -42,7 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "7.6.2"
+VERSION   = "7.6.3"
 _SAVE_LOCK = threading.Lock()
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
@@ -3442,6 +3442,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # v7.5.0 : le géocodage tourne APRÈS l'enrichissement, pour profiter
         # des appellations et des pays que Gemini vient justement de remplir.
         update_geo      = bool(call.data.get("update_geo", False))
+        # v7.6.3 : les vins DÉJÀ BUS (journal de dégustation) peuvent aussi être
+        # complétés — pays d'origine manquant, accords, profil… Toujours champs
+        # VIDES uniquement, et jamais le prix : c'est celui payé à l'époque, et
+        # la note, le commentaire et la date de dégustation restent intouchés.
+        include_tasting = bool(call.data.get("include_tasting", False))
         # Fenêtre d'apogée « trop large » : > 12 ans, la limite que notre PROMPT
         # impose lui-même à l'IA ("JAMAIS plus de 12 ans d'écart"). Une fenêtre
         # existante plus large que ça vient forcément d'avant ce garde-fou de
@@ -3456,8 +3461,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return bool(f and u and (u - f) > MAX_SANE_SPAN)
 
         updated = 0
-        total = len(d["wines"])
+        tasting_todo = [t for t in d.get("tasting_log", [])
+                        if include_tasting and isinstance(t, dict)
+                        and any(not t.get(f) for f in FIELDS)]
+        total = len(d["wines"]) + len(tasting_todo)
         done = 0
+        # Une même requête (nom + millésime) ne coûte qu'un appel Gemini, même
+        # si le vin est en cave ET au journal, ou bu plusieurs fois.
+        cache: dict = {}
+
+        async def _lookup(query: str):
+            if query not in cache:
+                try:
+                    res = await _search_wines(hass, query, gemini_key, full=True)
+                    cache[query] = (res.get("results") or [None])[0]
+                except Exception as exc:        # quota, réseau… on continue
+                    _LOGGER.warning("Millésime — refresh '%s' ignoré : %s", query, exc)
+                    return None                 # pas mis en cache : réessayable
+            return cache[query]
+
         hass.bus.async_fire(f"{DOMAIN}_refresh_progress", {"done": 0, "total": total})
         for w in d["wines"]:
             done += 1
@@ -3468,14 +3490,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             query = " ".join(filter(None, [w.get("name", ""), str(w.get("vintage", ""))]))
             if len(query) < 3:
                 continue
-            try:
-                # v7.1.8 : schéma COMPLET ici — c'est ce passage qui remplit
-                # le profil aromatique et la structure des fiches existantes
-                res = await _search_wines(hass, query, gemini_key, full=True)
-            except Exception as exc:            # quota, réseau… on continue
-                _LOGGER.warning("Millésime — refresh '%s' ignoré : %s", query, exc)
-                continue
-            best = (res.get("results") or [None])[0]
+            # v7.1.8 : schéma COMPLET ici — c'est ce passage qui remplit
+            # le profil aromatique et la structure des fiches existantes
+            best = await _lookup(query)
             if not best:
                 continue
             changed = False
@@ -3505,6 +3522,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if changed:
                 updated += 1
 
+        # v7.6.3 — vins déjà bus : mêmes champs, vides uniquement, jamais le prix.
+        tasted = 0
+        for t in tasting_todo:
+            done += 1
+            hass.bus.async_fire(f"{DOMAIN}_refresh_progress", {"done": done, "total": total})
+            query = " ".join(filter(None, [t.get("name", ""), str(t.get("vintage", "") or "")]))
+            if len(query) < 3:
+                continue
+            best = await _lookup(query)
+            if not best:
+                continue
+            changed = False
+            # FIELDS est la liste commune avec les vins en cave : un champ ajouté
+            # demain aux fiches sera aussi complété ici, sans autre changement.
+            # Copie profonde : le même résultat peut servir à plusieurs entrées.
+            for f in FIELDS:
+                if not t.get(f) and best.get(f):
+                    t[f] = copy.deepcopy(best[f])
+                    changed = True
+            if changed:
+                tasted += 1
+
         if update_geo:
             try:
                 await _geo_run(d, scope="missing")
@@ -3513,7 +3552,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await asyncio.sleep(0.3)            # ménage le quota Gemini
         hass.bus.async_fire(f"{DOMAIN}_refresh_progress", {"done": total, "total": total, "finished": True})
         await _persist(d)
-        _LOGGER.info("Millésime — refresh : %d doublon(s) fusionné(s), %d fiche(s) complétée(s)", merged, updated)
+        _LOGGER.info("Millésime — refresh : %d doublon(s) fusionné(s), %d fiche(s) "
+                     "complétée(s), %d vin(s) déjà bu(s) complété(s)", merged, updated, tasted)
 
     async def svc_delete_tasting(call: ServiceCall) -> None:
         """Supprime une entrée du journal de dégustation."""

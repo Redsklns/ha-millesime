@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.6.2";
+const MILLESIME_CARD_VERSION = "7.6.3";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -587,6 +587,28 @@ function mmMergeGeos(THREE, geos) {
 
 // Nuancier du treemap et de la carte : du bordeaux profond au grenat clair.
 const MAP_RAMP = ["#7B1D2E", "#8A2430", "#962A31", "#A02F31", "#A83331", "#AE3630"];
+
+// v7.6.3 — formes courantes d'un pays qui ne sont ni son nom français, ni son
+// nom anglais, ni son code ISO à deux lettres (déjà reconnus d'office). Clés
+// déjà normalisées : minuscules, sans accents, ponctuation → espace.
+const MM_COUNTRY_ALIAS = {
+  "usa": "US", "u s a": "US", "u s": "US", "united states": "US", "america": "US",
+  "amerique": "US", "etats unis d amerique": "US", "etats unis": "US",
+  "uk": "GB", "u k": "GB", "angleterre": "GB", "england": "GB", "ecosse": "GB",
+  "scotland": "GB", "pays de galles": "GB", "wales": "GB", "grande bretagne": "GB",
+  "great britain": "GB", "royaume uni": "GB",
+  "tchequie": "CZ", "republique tcheque": "CZ", "czech republic": "CZ",
+  "hollande": "NL", "holland": "NL", "coree": "KR", "coree du sud": "KR", "rsa": "ZA",
+  "fra": "FR", "ita": "IT", "esp": "ES", "prt": "PT", "deu": "DE", "che": "CH",
+  "aut": "AT", "arg": "AR", "chl": "CL", "aus": "AU", "nzl": "NZ", "zaf": "ZA",
+  "gbr": "GB", "grc": "GR", "hun": "HU", "mex": "MX", "can": "CA", "lbn": "LB",
+};
+
+// Couleurs des couches de la bouteille « Répartition de la cave » : distinctes
+// d'une couche à l'autre (le dégradé de rouges de la carte se confondait).
+const MM_SHARE_COLS = ["#A02F31", "#C8833A", "#D9B45A", "#6E8B5B", "#5A7FA0",
+                       "#8A6BA8", "#B0605A", "#4F8F8A"];
+const MM_SHARE_OTHER = "#7A6A5E";
 
 // ── Bibliothèque d'accords mets/vin (locale, hors-ligne) ─────────────────────
 // 2 familles (Aliments, Recettes) → catégories → plats. Pour chaque plat :
@@ -2455,7 +2477,7 @@ class MillesimeCard extends HTMLElement {
     if (type === "history")   box.innerHTML = this._historyHTML();
     if (type === "drink")     box.innerHTML = this._drinkFormHTML(opts.wine);
     if (type === "release")   box.innerHTML = this._releaseFormHTML(opts);
-    if (type === "tastingedit") box.innerHTML = this._tastingEditHTML(opts.entry);
+    if (type === "tastingedit") box.innerHTML = this._tastingEditHTML(opts.entry, opts.from);
     if (type === "slotedit")  box.innerHTML = this._slotEditHTML(opts.wine, opts.slotIdx);
     if (type === "removepick") box.innerHTML = this._removePickHTML(opts.wine);
     if (type === "journal")   { if (opts.tab) this._journalTab = opts.tab; box.innerHTML = this._journalHTML(); }
@@ -2493,7 +2515,7 @@ class MillesimeCard extends HTMLElement {
     if (type === "drink")     this._bindDrinkForm(box, opts.wine);
     if (type === "release")   this._bindReleaseForm(box, opts);
     if (type === "bulkmove")  this._bindBulkMove(box, opts.items);
-    if (type === "tastingedit") this._bindTastingEdit(box, opts.entry);
+    if (type === "tastingedit") this._bindTastingEdit(box, opts.entry, opts.from);
     if (type === "journal")   this._bindJournal(box);
     if (type === "cellars")   this._bindCellars(box);
     if (type === "racks")     this._bindRacks(box);
@@ -5176,7 +5198,7 @@ class MillesimeCard extends HTMLElement {
 
   // ── Édition / finalisation d'une entrée du journal de dégustation ───────────
 
-  _tastingEditHTML(entry) {
+  _tastingEditHTML(entry, from) {
     if (!entry) return `<div class="mm-body"><p>Entrée introuvable.</p></div>`;
     const t = WINE_TYPES[entry.type] || WINE_TYPES.red;
     const today = new Date().toISOString().slice(0, 10);
@@ -5212,19 +5234,19 @@ class MillesimeCard extends HTMLElement {
         </div>
       </div>
       <div class="mm-footer">
-        <button class="mm-btn mm-btn-ghost" id="tedit-back">← Journal</button>
+        <button class="mm-btn mm-btn-ghost" id="tedit-back">${from === "map" ? "← Carte" : "← Journal"}</button>
         <button class="mm-btn mm-btn-drink" id="tedit-submit">💾 Enregistrer</button>
       </div>`;
   }
 
-  _bindTastingEdit(box, entry) {
+  _bindTastingEdit(box, entry, from) {
     if (!entry) return;
+    // Ouverte depuis la carte (v7.6.3) : on y revient, pas dans le journal.
+    const back = () => (from === "map" ? this._closeModal() : this._openModal("journal", { tab: "tasting" }));
     const initRating = Math.round(parseFloat(entry.my_rating) || 0);
     const hidden = this._bindStarPicker(box, "tedit-stars", "tedit-rating", initRating);
 
-    box.querySelector("#tedit-back")?.addEventListener("click", () => {
-      this._openModal("journal", { tab: "tasting" });
-    });
+    box.querySelector("#tedit-back")?.addEventListener("click", back);
 
     box.querySelector("#tedit-submit")?.addEventListener("click", async () => {
       const btn = box.querySelector("#tedit-submit");
@@ -5243,7 +5265,7 @@ class MillesimeCard extends HTMLElement {
         });
         await this._refreshAfterWrite();
         this._showToast("success", "Dégustation mise à jour ✓");
-        this._openModal("journal", { tab: "tasting" });
+        back();
       } catch (err) {
         btn.textContent = "💾 Enregistrer";
         btn.disabled = false;
@@ -7254,6 +7276,9 @@ class MillesimeCard extends HTMLElement {
           }, {
             key: "update_geo",
             label: "📍 Compléter les coordonnées des châteaux (pour la carte)",
+          }, {
+            key: "include_tasting",
+            label: "🍷 Compléter aussi les vins déjà bus (pays, accords… jamais le prix)",
           }],
         }
       );
@@ -7263,6 +7288,7 @@ class MillesimeCard extends HTMLElement {
         update_prices: !!res.checked,
         tighten_apogee: !!res.tighten_apogee,
         update_geo: !!res.update_geo,
+        include_tasting: !!res.include_tasting,
       });
     });
     box.querySelector("#btn-cellars")?.addEventListener("click", () => this._openModal("cellars"));
@@ -7575,15 +7601,44 @@ class MillesimeCard extends HTMLElement {
 
   // Index des contours par nom normalisé, français ET anglais : la cave stocke
   // « Italie », Natural Earth dit « Italy ». Les deux mènent au même pays.
+  // v7.6.3 — un pays se reconnaît sous TOUS ses noms : français, anglais,
+  // code ISO (« US », « it »), et les formes courantes (« USA », « UK »…).
+  // Avant, la saisie devait coïncider avec le nom exact : « Italy » et
+  // « Italie » faisaient deux pays, et « US » n'en faisait aucun.
+  _countryNorm(v) {
+    return this._geoNorm(v).replace(/[^a-z0-9]+/g, " ").trim();
+  }
+
   _mapIndex() {
     if (this._geoIdx) return this._geoIdx;
-    const idx = {};
+    const idx = {}, byA2 = {};
     for (const f of (this._geoFeat || [])) {
-      if (f.fr) idx[this._geoNorm(f.fr)] = f;
-      if (f.en) idx[this._geoNorm(f.en)] = f;
+      if (f.a2 && /^[A-Z]{2}$/.test(f.a2)) byA2[f.a2] = f;
+    }
+    for (const [alias, a2] of Object.entries(MM_COUNTRY_ALIAS)) {
+      if (byA2[a2]) idx[alias] = byA2[a2];
+    }
+    for (const a2 of Object.keys(byA2)) idx[a2.toLowerCase()] = byA2[a2];
+    // Les vrais noms passent en dernier : ils l'emportent sur tout alias.
+    for (const f of (this._geoFeat || [])) {
+      if (f.en) idx[this._countryNorm(f.en)] = f;
+      if (f.fr) idx[this._countryNorm(f.fr)] = f;
     }
     this._geoIdx = idx;
     return idx;
+  }
+
+  // Identifiant stable d'un contour. Quelques territoires n'ont ni code ISO ni
+  // id dans le fichier des contours : leur nom anglais sert alors de clé, pour
+  // qu'ils ne se confondent pas entre eux.
+  _featureKey(f) {
+    if (f.a2 && /^[A-Z]{2}$/.test(f.a2)) return f.a2;
+    return f.id || this._countryNorm(f.en || f.fr);
+  }
+
+  _countryFeature(name) {
+    const k = this._countryNorm(name);
+    return k ? (this._mapIndex()[k] || null) : null;
   }
 
   // Un pays de la cave : ce qu'on y possède, ce qu'on y a bu, ses domaines.
@@ -7593,15 +7648,17 @@ class MillesimeCard extends HTMLElement {
     const idx = this._mapIndex();
     const out = new Map();
     const touch = (name) => {
-      const label = (name || "").trim();
-      if (!label) return null;
-      const key = this._geoNorm(label);
+      const raw = (name || "").trim();
+      if (!raw) return null;
+      // Un pays reconnu est rangé sous son contour (un seul pays pour
+      // « Italy » et « Italie ») et affiché sous son nom français.
+      const feature = idx[this._countryNorm(raw)] || null;
+      const key = feature ? "c:" + this._featureKey(feature) : "t:" + this._countryNorm(raw);
       if (!out.has(key)) {
-        const feature = idx[key] || null;
         out.set(key, {
-          key, label, feature,
+          key, label: feature ? (feature.fr || feature.en || raw) : raw, feature,
           flag: feature ? mmFlag(feature.a2) : "",
-          bottles: 0, drunk: 0, estates: new Map(), regions: new Map(), value: 0,
+          bottles: 0, drunk: 0, tasted: [], estates: new Map(), regions: new Map(), value: 0,
         });
       }
       return out.get(key);
@@ -7645,6 +7702,9 @@ class MillesimeCard extends HTMLElement {
       if (!r.appellations.has(ak)) {
         r.appellations.set(ak, {
           key: ak, label: appName || "Sans appellation", unknown: !appName,
+          // Pays tel que saisi : c'est sous ce nom que la bibliothèque de
+          // coordonnées connaît l'appellation (clé appellation|nom|pays).
+          rawCountry: (w.country || "").trim(),
           bottles: 0, wines: [], pts: [],
         });
       }
@@ -7668,45 +7728,9 @@ class MillesimeCard extends HTMLElement {
     }
     for (const t of (this._data?.tasting_log || [])) {
       const c = touch(t.country);
-      if (c) c.drunk += 1;
+      if (c) { c.drunk += 1; c.tasted.push(t); }
     }
     return [...out.values()].sort((a, b) => b.bottles - a.bottles || a.label.localeCompare(b.label));
-  }
-
-  // Treemap « squarifié » : les rectangles tendent vers le carré, ce qui rend
-  // les surfaces réellement comparables à l'œil. Un empilement en bandes, lui,
-  // donne des lamelles qu'on ne sait pas comparer.
-  _mapSquarify(items, W, H) {
-    const out = [];
-    let x = 0, y = 0, w = W, h = H;
-    const rest = items.filter((i) => i.n > 0).slice();
-    let rem = rest.reduce((s, i) => s + i.n, 0);
-    let guard = 0;
-    while (rest.length && rem > 0 && guard++ < 500) {
-      const vert = w >= h, side = vert ? h : w, scale = (w * h) / rem;
-      const row = [];
-      let rowSum = 0, best = Infinity;
-      while (rest.length) {
-        const thick = ((rowSum + rest[0].n) * scale) / side;
-        const r = Math.max(...[...row, rest[0]].map((it) => {
-          const len = (it.n * scale) / thick;
-          return Math.max(thick / len, len / thick);
-        }));
-        if (r <= best) { best = r; rowSum += rest[0].n; row.push(rest.shift()); } else break;
-      }
-      if (!row.length) break;
-      const thick = (rowSum * scale) / side;
-      let off = vert ? y : x;
-      for (const it of row) {
-        const len = (it.n * scale) / thick;
-        out.push(vert ? { ...it, x, y: off, w: thick, h: len }
-                      : { ...it, x: off, y, w: len, h: thick });
-        off += len;
-      }
-      if (vert) { x += thick; w -= thick; } else { y += thick; h -= thick; }
-      rem -= rowSum;
-    }
-    return out;
   }
 
   // ── Carte des vins : rendu ────────────────────────────────────────────────
@@ -7739,11 +7763,11 @@ class MillesimeCard extends HTMLElement {
     const proj = mmFit(mmBounds(this._geoFeat), W, H, 6);
     const countries = this._mapCountries();
     const byFeature = new Map();
-    for (const c of countries) if (c.feature) byFeature.set(c.feature.id, c);
+    for (const c of countries) if (c.feature) byFeature.set(c.feature, c);
 
     const owned = [], visited = [], rest = [];
     for (const f of this._geoFeat) {
-      const c = byFeature.get(f.id);
+      const c = byFeature.get(f);
       const d = mmPath(f.rings, proj);
       if (!d) continue;
       if (c && c.bottles > 0) owned.push({ d, c });
@@ -7791,7 +7815,7 @@ class MillesimeCard extends HTMLElement {
               : "";
           })()}
           ${this._renderPassport(countries)}
-          ${this._renderTreemap(countries, cave)}
+          ${this._renderShareBottle(countries, cave)}
         </aside>
       </div>
     </div>`;
@@ -7825,33 +7849,114 @@ class MillesimeCard extends HTMLElement {
     </div>`;
   }
 
-  // Répartition de la cave : surface proportionnelle au nombre de bouteilles.
-  // La gouttière entre pays vient d'une bordure transparente + background-clip,
-  // et NON d'un background raccourci : le raccourci réinitialise background-clip
-  // et la gouttière disparaît sans prévenir.
-  _renderTreemap(countries, cave) {
+  // Répartition de la cave (v7.6.3) : une bouteille pleine, du fond jusqu'au
+  // bouchon de liège, remplie par couches — une par pays, le premier au fond.
+  // Chaque couche a une SURFACE proportionnelle à son nombre de bouteilles :
+  // la même fonction de profil dessine la bouteille et place les couches. Les
+  // petits pays, qui montent dans l'épaule et le goulot plus étroits, y
+  // gagnent en hauteur — l'inverse des carrés, où ils devenaient illisibles.
+  // Au-delà de 8 pays, les derniers se regroupent en une couche « Autres
+  // pays » ; la liste, elle, reste complète. Couches et lignes ouvrent le pays.
+  _renderShareBottle(countries, cave) {
     const live = countries.filter((c) => c.bottles > 0);
     if (!live.length || !cave) return "";
-    const TOP = live.length > 6 ? 5 : 6;
-    const head = live.slice(0, TOP).map((c) => ({ label: c.label, n: c.bottles, key: c.key }));
-    const tail = live.slice(TOP);
-    const items = tail.length
-      ? [...head, { label: `+${tail.length} pays`, n: tail.reduce((s, c) => s + c.bottles, 0), tail: true }]
-      : head;
-    const W = 100, H = 62;
-    return `<div class="map-tm">
-      <div class="tm-head">Répartition de la cave <span class="tm-sub">${cave} bouteilles</span></div>
-      <div class="tm-box">
-        ${this._mapSquarify(items, W, H).map((t, i) => {
-          const wide = t.w / W > 0.16, tall = t.h / H > 0.28;
-          return `<div class="tm-cell${t.tail ? " tm-cell--tail" : ""}"
-            ${t.key ? `data-country="${esc(t.key)}"` : ""}
-            style="left:${(t.x / W * 100).toFixed(2)}%;top:${(t.y / H * 100).toFixed(2)}%;width:${(t.w / W * 100).toFixed(2)}%;height:${(t.h / H * 100).toFixed(2)}%;${t.tail ? "" : `background-color:${MAP_RAMP[Math.min(i, MAP_RAMP.length - 1)]};`}"
-            title="${esc(t.label)} — ${t.n} bouteille${t.n > 1 ? "s" : ""}">
-            <span class="tm-name">${esc(t.label)}</span>
-            <span class="tm-n">${wide && tall ? `${t.n} bouteille${t.n > 1 ? "s" : ""}` : t.n}</span>
-          </div>`;
-        }).join("")}
+    const MAXL = 8;
+    const grouped = live.length > MAXL;
+    const keep = grouped ? MAXL - 1 : live.length;
+    const colOf = (i) => (i < keep ? MM_SHARE_COLS[i % MM_SHARE_COLS.length] : MM_SHARE_OTHER);
+    const layers = live.slice(0, keep).map((c, i) => ({ c, n: c.bottles, col: colOf(i) }));
+    if (grouped) {
+      const rest = live.slice(keep);
+      layers.push({ other: rest.length, n: rest.reduce((t, c) => t + c.bottles, 0), col: MM_SHARE_OTHER });
+    }
+
+    // Profil : demi-largeur selon la hauteur (goulot, épaule, corps).
+    const CX = 75, TOP = 20, CORK_B = 50, NECK_B = 74, SH_B = 124, BOT = 292;
+    const half = (y) => {
+      if (y <= NECK_B) return 11.5;
+      if (y <= SH_B) { const t = (y - NECK_B) / (SH_B - NECK_B); return 11.5 + 33.5 * t * t * (3 - 2 * t); }
+      return 45;
+    };
+    const f1 = (v) => v.toFixed(1);
+    const side = [];
+    for (let y = TOP; y <= BOT - 8; y += 2) side.push([y, half(y)]);
+    const outline = `M${f1(CX - 11.5)},${TOP} `
+      + side.map(([y, h]) => `L${f1(CX + h)},${y}`).join(" ")
+      + ` Q${CX + 45},${BOT} ${CX + 37},${BOT} H${CX - 37} Q${CX - 45},${BOT} ${CX - 45},${BOT - 8} `
+      + side.slice().reverse().map(([y, h]) => `L${f1(CX - h)},${y}`).join(" ") + " Z";
+
+    // Surface cumulée depuis le fond, puis le haut de chaque couche.
+    const STEP = 0.25, cumul = [];
+    let acc = 0;
+    for (let y = BOT; y >= CORK_B; y -= STEP) { acc += 2 * half(y) * STEP; cumul.push([y, acc]); }
+    const total = layers.reduce((t, l) => t + l.n, 0);
+    let run = 0, prev = BOT;
+    const rects = [], seps = [];
+    layers.forEach((l, i) => {
+      run += l.n;
+      const target = (run / total) * acc;
+      const yTop = i === layers.length - 1 ? CORK_B
+        : (cumul.find(([, a]) => a >= target) || [CORK_B])[0];
+      const tip = l.c ? `${l.c.label} — ${l.n} bouteille${l.n > 1 ? "s" : ""}`
+                      : `${l.other} autres pays — ${l.n} bouteille${l.n > 1 ? "s" : ""}`;
+      rects.push(`<rect x="0" y="${f1(yTop)}" width="150" height="${f1(prev - yTop + 0.5)}" fill="${l.col}"
+        ${l.c ? `data-country="${esc(l.c.key)}" class="msb-layer"` : ""}><title>${esc(tip)}</title></rect>`);
+      if (i < layers.length - 1) {
+        seps.push(`<line x1="${f1(CX - half(yTop))}" y1="${f1(yTop)}" x2="${f1(CX + half(yTop))}" y2="${f1(yTop)}"/>`);
+      }
+      prev = yTop;
+    });
+
+    const uid = (this._shareUid = (this._shareUid || 0) + 1);
+    const ids = { body: `msb-b${uid}`, glass: `msb-g${uid}`, cork: `msb-c${uid}`, corkClip: `msb-k${uid}` };
+    // Liège : grains placés de façon déterministe (pas d'aléa entre deux rendus).
+    const grains = Array.from({ length: 26 }, (_, k) =>
+      `<circle cx="${CX - 9 + ((k * 37) % 18)}" cy="${16 + ((k * 53) % 34)}" r="${(0.7 + (k % 3) * 0.35).toFixed(2)}"/>`).join("");
+    const nPays = live.length;
+    const pct = (n) => { const p = (n / cave) * 100; return p > 0 && p < 0.5 ? "<1 %" : `${Math.round(p)} %`; };
+
+    return `<div class="map-share">
+      <div class="tm-head">Répartition de la cave</div>
+      <div class="msb-body">
+        <svg class="msb-svg" viewBox="0 0 150 300" role="img"
+             aria-label="Répartition de la cave : ${cave} bouteille${cave > 1 ? "s" : ""}, ${nPays} pays">
+          <defs>
+            <clipPath id="${ids.body}"><path d="${outline}"/></clipPath>
+            <linearGradient id="${ids.glass}" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#000" stop-opacity=".38"/><stop offset=".24" stop-color="#fff" stop-opacity=".26"/>
+              <stop offset=".40" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#000" stop-opacity=".42"/>
+            </linearGradient>
+            <linearGradient id="${ids.cork}" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#B98A55"/><stop offset=".45" stop-color="#E2BE88"/><stop offset="1" stop-color="#A9784A"/>
+            </linearGradient>
+            <clipPath id="${ids.corkClip}"><rect x="${CX - 10}" y="14" width="20" height="${CORK_B - 14}" rx="2.5"/></clipPath>
+          </defs>
+          <g clip-path="url(#${ids.body})"><rect width="150" height="300" fill="#2a2321"/>${rects.join("")}
+            <g class="msb-seps">${seps.join("")}</g></g>
+          <g clip-path="url(#${ids.corkClip})"><rect x="${CX - 10}" y="14" width="20" height="${CORK_B - 14}" fill="url(#${ids.cork})"/>
+            <g class="msb-grain">${grains}</g></g>
+          <g clip-path="url(#${ids.body})" pointer-events="none"><rect width="150" height="300" fill="url(#${ids.glass})"/></g>
+          <g class="msb-label" pointer-events="none">
+            <rect x="${CX - 38}" y="168" width="76" height="86" rx="4" class="msb-lab-a"/>
+            <rect x="${CX - 34.5}" y="171.5" width="69" height="79" rx="2.5" class="msb-lab-b"/>
+            <text x="${CX}" y="187" class="msb-t1">MILLÉSIME</text>
+            <line x1="${CX - 18}" y1="192" x2="${CX + 18}" y2="192" class="msb-rule"/>
+            <text x="${CX}" y="219" class="msb-t2">${cave}</text>
+            <text x="${CX}" y="231" class="msb-t3">bouteille${cave > 1 ? "s" : ""}</text>
+            <text x="${CX}" y="245" class="msb-t4">${nPays} PAYS</text>
+          </g>
+          <path d="${outline}" class="msb-outline" pointer-events="none"/>
+          <rect x="${CX - 13.5}" y="${TOP}" width="27" height="5" rx="2" class="msb-ring" pointer-events="none"/>
+        </svg>
+        <div class="msb-legend">
+          ${live.map((c, i) => `<button type="button" class="msb-row" data-country="${esc(c.key)}">
+            <i class="msb-sw" style="background:${colOf(i)}"></i>
+            <span class="msb-flag">${c.flag || ""}</span>
+            <span class="msb-name">${esc(c.label)}</span>
+            <span class="msb-n">${c.bottles}</span>
+            <span class="msb-p">${pct(c.bottles)}</span>
+          </button>`).join("")}
+        </div>
       </div>
     </div>`;
   }
@@ -7868,7 +7973,7 @@ class MillesimeCard extends HTMLElement {
     const b = mmMainBounds(c.feature);
     const pad = Math.max(b.x1 - b.x0, b.y1 - b.y0) * 0.9;
     const near = this._geoFeat.filter((f) => {
-      if (f.id === c.feature.id) return false;
+      if (f === c.feature) return false;
       const fb = mmBounds([f]);
       return fb.x1 > b.x0 - pad && fb.x0 < b.x1 + pad && fb.y1 > b.y0 - pad && fb.y0 < b.y1 + pad;
     });
@@ -7877,7 +7982,7 @@ class MillesimeCard extends HTMLElement {
     const apps = [];
     for (const r of regions) {
       for (const a of r.appellations.values()) {
-        const g = this._appellationGeo(a.label, c.label, a.pts);
+        const g = this._appellationGeo(a.label, a.rawCountry || c.label, a.pts);
         apps.push({ ...a, region: r, geo: g, xy: g ? proj.pt(g.lon, g.lat) : null });
       }
     }
@@ -7904,27 +8009,61 @@ class MillesimeCard extends HTMLElement {
             }).join("")}
           </svg>
           <div class="map-legend">
-            <span class="ml-item"><i class="ml-sw ml-sw--pin"></i>appellation localisée</span>
-            <span class="ml-item"><i class="ml-sw ml-sw--halo"></i>position approchée</span>
-            <span class="ml-item ml-hint">Cliquez une région</span>
+            ${c.bottles > 0
+              ? `<span class="ml-item"><i class="ml-sw ml-sw--pin"></i>appellation localisée</span>
+                 <span class="ml-item"><i class="ml-sw ml-sw--halo"></i>position approchée</span>
+                 <span class="ml-item ml-hint">Cliquez une région</span>`
+              : `<span class="ml-item"><i class="ml-sw ml-sw--visited"></i>déjà bu, cave vide</span>`}
           </div>
         </div>
         <aside class="map-side">
           <div class="map-kpi">
-            <span class="mk-n">${c.bottles}</span>
-            <span class="mk-l">bouteille${c.bottles > 1 ? "s" : ""} · ${regions.length} région${regions.length > 1 ? "s" : ""} · ${c.estates.size} domaine${c.estates.size > 1 ? "s" : ""}</span>
+            ${c.bottles > 0
+              ? `<span class="mk-n">${c.bottles}</span>
+                 <span class="mk-l">bouteille${c.bottles > 1 ? "s" : ""} · ${regions.length} région${regions.length > 1 ? "s" : ""} · ${c.estates.size} domaine${c.estates.size > 1 ? "s" : ""}</span>`
+              : `<span class="mk-n">${c.drunk}</span>
+                 <span class="mk-l">dégustée${c.drunk > 1 ? "s" : ""} · plus rien en cave</span>`}
           </div>
           ${unplaced ? `<div class="map-note">📍 ${unplaced} appellation${unplaced > 1 ? "s" : ""} sans coordonnées — lancez ♻️ Compléter les fiches en cochant les coordonnées.</div>` : ""}
-          <div class="map-list">
+          ${regions.length ? `<div class="map-list">
             ${regions.map((r) => `<button type="button" class="ml-row" data-region="${esc(r.key)}">
               <span class="ml-name">${esc(r.label)}</span>
               <span class="ml-meta">${r.appellations.size} appel.</span>
               <span class="ml-q">${r.bottles}</span>
             </button>`).join("")}
-          </div>
+          </div>` : ""}
+          ${this._renderTastedList(c)}
           <button type="button" class="mm-btn mm-btn-som" id="map-som">🍷 Conseils du sommelier · ${esc(c.label)}</button>
         </aside>
       </div>
+    </div>`;
+  }
+
+  // v7.6.3 — les vins de ce pays déjà bus, tirés du journal de dégustation :
+  // le souvenir d'un pays dont la cave est vide, ou ce qu'on y a déjà goûté.
+  // Toucher une ligne ouvre la dégustation (note, commentaire, date).
+  _renderTastedList(c) {
+    const list = (c.tasted || []).slice()
+      .sort((a, b) => String(b.drunk_date || "").localeCompare(String(a.drunk_date || "")));
+    if (!list.length) return "";
+    const MAX = 12;
+    const fmt = (d) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ""));
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
+    };
+    return `<div class="map-tasted">
+      <div class="pp-head">Déjà bu${list.length > 1 ? "s" : ""} · ${list.length}</div>
+      <div class="map-list">
+        ${list.slice(0, MAX).map((t) => {
+          const r = Math.round(parseFloat(t.my_rating) || 0);
+          return `<button type="button" class="ml-row ml-row--tasted" data-tasting="${esc(t.id || "")}">
+            <span class="ml-name">${esc(t.name || "Sans nom")}${t.vintage ? ` <span class="ml-vin">${esc(String(t.vintage))}</span>` : ""}</span>
+            <span class="ml-meta">${esc(fmt(t.drunk_date))}</span>
+            <span class="ml-q ml-stars">${r > 0 ? "★".repeat(r) : "—"}</span>
+          </button>`;
+        }).join("")}
+      </div>
+      ${list.length > MAX ? `<div class="map-note">… et ${list.length - MAX} autre${list.length - MAX > 1 ? "s" : ""} dans 📓 le journal.</div>` : ""}
     </div>`;
   }
 
@@ -7938,7 +8077,7 @@ class MillesimeCard extends HTMLElement {
     const W = 620, H = 440;
 
     const apps = [...r.appellations.values()]
-      .map((a) => ({ ...a, geo: this._appellationGeo(a.label, c.label, a.pts) }))
+      .map((a) => ({ ...a, geo: this._appellationGeo(a.label, a.rawCountry || c.label, a.pts) }))
       .sort((x, z) => z.bottles - x.bottles);
     const pts = apps.filter((a) => a.geo).map((a) => a.geo);
 
@@ -8117,6 +8256,11 @@ class MillesimeCard extends HTMLElement {
       if (this._mapLevel === "world") this._mapRegion = null;
     }));
     root.querySelector("#map-som")?.addEventListener("click", () => this._mapAskSommelier());
+    root.querySelectorAll("[data-tasting]").forEach((el) =>
+      el.addEventListener("click", () => {
+        const t = (this._data?.tasting_log || []).find((x) => x.id === el.dataset.tasting);
+        if (t) this._openModal("tastingedit", { entry: t, from: "map" });
+      }));
   }
 
   async _mapAskSommelier() {
@@ -12017,20 +12161,36 @@ const CARD_CSS = `<style>
 .pp-tip-info { font-size:clamp(0.68em,1.3cqi,0.82em); font-weight:600; color:#E0B080; }
 .pp-tip-sub  { font-size:clamp(0.66em,1.25cqi,0.8em); color:#9E9284; }
 
-.map-tm { display:flex; flex-direction:column; gap:7px; }
-.tm-box { position:relative; width:100%; aspect-ratio:100/62; }
-/* La gouttière vient d'une bordure transparente + background-clip, et JAMAIS
-   d'un « background » raccourci : le raccourci réinitialise background-clip et
-   la gouttière disparaît sans rien signaler. */
-.tm-cell { position:absolute; border-radius:7px; display:flex; flex-direction:column;
-  justify-content:center; padding:0 5px; box-sizing:border-box; overflow:hidden;
-  border:2px solid transparent; background-clip:padding-box; cursor:pointer; }
-.tm-cell--tail { background-color:#4A2A26; cursor:default; }
-.tm-name { font-size:clamp(0.7em,1.35cqi,0.92em); font-weight:600; color:#F4E6D6;
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.tm-n { font-size:clamp(0.64em,1.15cqi,0.8em); color:rgba(244,230,214,0.72);
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-
+.map-share { display:flex; flex-direction:column; gap:9px; }
+.msb-body { display:flex; align-items:center; gap:12px; }
+.msb-svg { width:clamp(92px, 30%, 124px); flex:none; height:auto; display:block; }
+.msb-layer { cursor:pointer; }
+.msb-layer:hover { filter:brightness(1.15); }
+.msb-seps line { stroke:#151515; stroke-width:1.3; }
+.msb-grain circle { fill:#8a6a42; opacity:.75; }
+.msb-outline { fill:none; stroke:rgba(240,228,210,.38); stroke-width:1.2; }
+.msb-ring { fill:rgba(240,228,210,.22); stroke:rgba(240,228,210,.4); stroke-width:.8; }
+.msb-lab-a { fill:rgba(244,232,214,.16); stroke:rgba(244,232,214,.55); stroke-width:.9; }
+.msb-lab-b { fill:none; stroke:rgba(244,232,214,.28); stroke-width:.6; }
+.msb-rule { stroke:rgba(250,240,226,.5); stroke-width:.6; }
+.msb-label text { text-anchor:middle; font-family:Georgia,"Times New Roman",serif; }
+.msb-t1 { fill:rgba(250,240,226,.92); font-size:8.5px; letter-spacing:1.6px; }
+.msb-t2 { fill:#FBF3E6; font-size:26px; font-weight:700; }
+.msb-t3 { fill:rgba(250,240,226,.85); font-size:8px; font-style:italic; }
+.msb-t4 { fill:rgba(250,240,226,.75); font-size:7px; letter-spacing:1.2px; }
+.msb-legend { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.msb-row { display:grid; grid-template-columns:11px 1.4em minmax(0,1fr) auto 3.2em; align-items:center;
+  gap:7px; padding:4px 6px; border:0; border-radius:7px; background:transparent; color:var(--cream);
+  font:inherit; font-size:clamp(0.78em,1.45cqi,0.92em); text-align:left; cursor:pointer; }
+.msb-row:hover, .msb-row:focus-visible { background:rgba(255,255,255,.05); outline:none; }
+.msb-sw { width:11px; height:11px; border-radius:3px; }
+.msb-flag { line-height:1; }
+.msb-name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.msb-n { font-weight:700; text-align:right; }
+.msb-p { color:var(--muted); text-align:right; font-size:0.9em; }
+.map-tasted { display:flex; flex-direction:column; gap:7px; margin-top:4px; }
+.ml-vin { color:var(--muted); font-weight:500; }
+.ml-stars { color:#E0B080; letter-spacing:1px; font-size:0.85em; }
 .map-crumb { display:flex; align-items:center; gap:9px; padding:9px 12px;
   border-bottom:1px solid var(--border); background:var(--bg-2); }
 .map-back { width:28px; height:28px; flex:none; border-radius:8px; border:1px solid var(--border);
@@ -12052,7 +12212,12 @@ const CARD_CSS = `<style>
 .ml-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ml-meta { color:var(--muted); font-size:0.9em; }
 .ml-q { min-width:22px; text-align:right; font-weight:700; color:#E0B080; }
-.mm-btn-som { width:100%; }
+/* Le style commun des boutons (.mm-btn) vit dans MODAL_CSS, qui n'est
+   injecté que dans les fenêtres : posé dans la carte, ce bouton restait un
+   bouton système blanc. Style complet ici (v7.6.3). */
+.mm-btn-som { width:100%; padding:10px 14px; border:0; border-radius:9px; background:#7B1D2E;
+  color:#F4E6D6; font:inherit; font-weight:600; cursor:pointer; transition:filter .15s; }
+.mm-btn-som:hover, .mm-btn-som:focus-visible { filter:brightness(1.18); outline:none; }
 
 .map-estate { padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
 .me-head { display:flex; flex-direction:column; gap:2px; }

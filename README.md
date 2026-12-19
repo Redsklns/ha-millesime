@@ -149,6 +149,15 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.6.3] — 2026-12
+Des pays qui se reconnaissent, et la cave dans une bouteille.
+
+- 🐛 **Un pays, quel que soit son nom** — la carte reliait un vin à un pays par son nom exact : « Italy » et « Italie » faisaient deux pays au passeport, « Spain » colorait l'Espagne en « déjà bu » alors qu'elle avait encore des bouteilles, et « US » n'était reconnu nulle part (pas de drapeau, pays non coloré). Chaque pays est maintenant reconnu sous son nom français, anglais, son code (« US », « IT ») ou ses formes courantes (« USA », « UK »…), et affiché sous son nom français. Rien n'est modifié dans vos fiches
+- ✨ **Les vins déjà bus d'un pays** — toucher un pays sur la carte, au passeport ou dans la répartition liste aussi les vins de ce pays déjà dégustés, du plus récent au plus ancien, avec date et note. Un pays dont la cave est vide s'ouvre désormais lui aussi. Toucher un vin ouvre sa dégustation, et « ← Carte » ramène à la carte
+- ✨ **La répartition de la cave dans une bouteille** — les carrés rouges rendaient illisibles les petits pays (« Espag… », « C.. »). La cave est maintenant une bouteille pleine jusqu'au bouchon de liège, une couche par pays, chacune d'une surface proportionnelle à son nombre de bouteilles ; les petits pays, qui montent dans le goulot, s'y lisent mieux. Une étiquette translucide rappelle le total et le nombre de pays, et la liste à côté donne chaque pays en entier. Au-delà de 8 pays, les derniers se regroupent en « Autres pays » dans la bouteille ; la liste reste complète
+- ✨ **♻️ Compléter les fiches : aussi les vins déjà bus** — nouvelle option pour compléter le journal de dégustation (pays d'origine manquant, accords, profil…), avec la même liste de champs que les vins en cave : un champ ajouté plus tard aux fiches sera aussi complété. Champs vides uniquement ; le prix, la note, le commentaire et la date de dégustation ne sont jamais touchés. Un vin présent en cave et au journal, ou bu plusieurs fois, ne coûte qu'une seule requête Gemini
+- 🔧 Le bouton « Conseils du sommelier » de la carte s'affichait en bouton blanc par défaut : il reprend le style de la carte
+
 ### [7.6.2] — 2026-12
 Les piles posées sur la clayette, un troisième cube, une mise à jour qui se voit — et une cave qui ne se perd plus.
 

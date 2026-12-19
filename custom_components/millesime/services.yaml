@@ -359,6 +359,14 @@ refresh_wines:
         Recalcule la fenêtre d'apogée (drink_from/drink_until) des vins dont
         l'écart dépasse 12 ans, si le nouveau résultat est lui-même raisonnable
       example: false
+    update_geo:
+      description: Complète ensuite les coordonnées manquantes (carte des vins)
+      example: false
+    include_tasting:
+      description: >
+        Complète aussi les vins déjà bus (journal de dégustation) : champs vides
+        uniquement, jamais le prix ni la note, le commentaire ou la date
+      example: false
 
 import_vinotag:
   name: Importer un export Vinotag
