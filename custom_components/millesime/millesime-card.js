@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.6.1";
+const MILLESIME_CARD_VERSION = "7.6.2";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -352,9 +352,19 @@ function mmXTenue(normales) {
   return tour(-Math.PI / 2) <= tour(fin) + 1e-9;  // -π/2 : la poussée qui annule le poids
 }
 
-// Appuis d'une bouteille : les parois du cube, les deux obliques du X, et les
-// bouteilles déjà posées.
-function mmXAppuis(c, posees, R) {
+// Les quatre montants du losange (v7.6.2) : ils relient les milieux des côtés.
+// Droites x+y=50, x−y=50, x+y=150, y−x=50 — à l'intérieur du cube, chacune se
+// confond avec son montant, on peut donc les traiter comme des droites.
+const MM_LOSANGE_LIGNES = [
+  { n: [Math.SQRT1_2, Math.SQRT1_2], c: 50 * Math.SQRT1_2 },     // x + y = 50
+  { n: [Math.SQRT1_2, -Math.SQRT1_2], c: 50 * Math.SQRT1_2 },    // x − y = 50
+  { n: [Math.SQRT1_2, Math.SQRT1_2], c: 150 * Math.SQRT1_2 },    // x + y = 150
+  { n: [-Math.SQRT1_2, Math.SQRT1_2], c: 50 * Math.SQRT1_2 },    // y − x = 50
+];
+
+// Appuis d'une bouteille : les parois du cube, les deux obliques du X, les
+// montants du losange s'il y en a, et les bouteilles déjà posées.
+function mmXAppuis(c, posees, R, losange = false) {
   const t = 0.08 * R, out = [];
   if (Math.abs(100 - c.y - R) < t) out.push([0, -1]);              // plancher
   if (Math.abs(c.y - R) < t)       out.push([0, 1]);               // plafond
@@ -365,6 +375,12 @@ function mmXAppuis(c, posees, R) {
   if (Math.abs(Math.abs(d1) - R) < t) out.push(d1 > 0 ? [-k, k] : [k, -k]);
   const d2 = (c.x + c.y - 100) * k;                                // oblique y = 100 - x
   if (Math.abs(Math.abs(d2) - R) < t) out.push(d2 > 0 ? [k, k] : [-k, -k]);
+  if (losange) {
+    for (const L of MM_LOSANGE_LIGNES) {
+      const d = c.x * L.n[0] + c.y * L.n[1] - L.c;   // distance signée au montant
+      if (Math.abs(Math.abs(d) - R) < t) out.push(d > 0 ? [L.n[0], L.n[1]] : [-L.n[0], -L.n[1]]);
+    }
+  }
   for (const o of posees) {
     const dx = c.x - o.x, dy = c.y - o.y, d = Math.hypot(dx, dy);
     if (Math.abs(d - 2 * R) < t) out.push([dx / d, dy / d]);
@@ -377,13 +393,13 @@ function mmXAppuis(c, posees, R) {
 // posée sur les parois ou sur celles qui sont là. Jamais une bouteille en
 // l'air avec un trou dessous — surtout dans les compartiments latéraux, où
 // deux places d'un même rang sont écartées de 2R√2 et ne se touchent pas.
-function mmXChute(pts, R) {
+function mmXChute(pts, R, losange = false) {
   const reste = pts.slice(), posees = [];
   while (reste.length) {
     let best = -1;
     for (let i = 0; i < reste.length; i++) {
       const c = reste[i];
-      if (!mmXTenue(mmXAppuis(c, posees, R))) continue;
+      if (!mmXTenue(mmXAppuis(c, posees, R, losange))) continue;
       const b = best < 0 ? null : reste[best];
       if (!b || c.y > b.y + 1e-6 || (Math.abs(c.y - b.y) < 1e-6 && c.x < b.x)) best = i;
     }
@@ -407,24 +423,165 @@ function mmXPack(triangle, n) {
 // Les mêmes places, en géométrie pure : rang par rang depuis la paroi.
 function mmXPlaces(triangle, n) {
   const sz = mmXSize(n);
-  const R = mmXRadius(sz);
+  return mmXPlacesH(triangle, sz, mmXRadius(sz), 50, 0, 0);
+}
+
+// Pyramide de `sz` rangs dans un triangle rectangle isocèle dont l'hypoténuse
+// (longueur 2H) est contre une paroi du cube. Le cube en X en est le cas H=50 ;
+// le losange en a huit petits, H=25, décalés de (ox, oy). Le rayon est fourni :
+// dans un cube, toutes les bouteilles ont la même taille, et c'est le plus
+// petit compartiment qui la fixe.
+function mmXPlacesH(triangle, sz, R, H, ox, oy) {
   const p = R * Math.SQRT2;                 // pas du réseau, le long des obliques
   // Où la pile s'arrête de tomber : enfoncement du premier rang depuis sa
   // paroi, et glissement le long de celle-ci.
-  const d0 = triangle === 0 ? 50 - sz * p : R;
-  const jeu = 50 - R - sz * p;
+  const d0 = triangle === 0 ? H - sz * p : R;
+  const jeu = H - R - sz * p;
   const slide = triangle === 1 ? jeu : triangle === 3 ? -jeu : 0;
   const out = [];
   for (let i = 0; i < sz; i++) {
     const d = d0 + i * p, m = sz - i;       // m bouteilles dans ce rang
     for (let j = 0; j < m; j++) {
       const u = (j - (m - 1) / 2) * 2 * p + slide;
-      if (triangle === 0)      out.push({ x: 50 + u, y: d,       r: R });
-      else if (triangle === 1) out.push({ x: 100 - d, y: 50 + u, r: R });
-      else if (triangle === 2) out.push({ x: 50 - u, y: 100 - d, r: R });
-      else                     out.push({ x: d,       y: 50 - u, r: R });
+      if (triangle === 0)      out.push({ x: ox + H + u,     y: oy + d,         r: R });
+      else if (triangle === 1) out.push({ x: ox + 2 * H - d, y: oy + H + u,     r: R });
+      else if (triangle === 2) out.push({ x: ox + H - u,     y: oy + 2 * H - d, r: R });
+      else                     out.push({ x: ox + d,         y: oy + H - u,     r: R });
     }
   }
+  return out;
+}
+
+// ── Cube en X à losange (v7.6.2) ─────────────────────────────────────────────
+//
+// Demandé par gerardsamara : le cube en X auquel on ajoute quatre montants qui
+// relient les milieux des côtés. Ils dessinent un losange au centre ; la croix
+// le coupe en QUATRE PETITS CARRÉS posés en pointe, et il reste HUIT PETITS
+// TRIANGLES contre les parois — douze compartiments.
+//
+// Rien de nouveau dans la physique : les montants du losange sont parallèles
+// aux bras du X, donc tout tombe sur le même réseau à 45° que le cube en X.
+//   - Un petit carré a un coin en bas : ses bouteilles s'y calent en k × k,
+//     comme dans un V. Le carré du bas repose sur le milieu du plancher, celui
+//     du haut sur le croisement du X, ceux des côtés sur un sommet du losange.
+//   - Un petit triangle est un triangle du cube en X à demi-échelle (H = 25) :
+//     même pyramide, mêmes règles de chute.
+// La taille se choisit comme pour le cube en X : k bouteilles par côté d'un
+// petit carré. Avec le même jeu de 0,90, un petit triangle tient alors k−1
+// rangs. Le cube tient 4k² + 8·(k−1)k/2 bouteilles : 4, 24, 60, 112.
+const MM_LOSANGE_MIN = 1, MM_LOSANGE_MAX = 4;
+const mmLosangeSize  = (k) => Math.max(MM_LOSANGE_MIN, Math.min(MM_LOSANGE_MAX, parseInt(k, 10) || 2));
+const mmLosangeTri   = (k) => mmLosangeSize(k) - 1;                       // rangs d'un petit triangle
+const mmLosangeTotal = (k) => { const s = mmLosangeSize(k), t = s - 1; return 4 * s * s + 8 * (t * (t + 1)) / 2; };
+// Côté d'un petit carré : la moitié du côté du losange, soit 25·√2.
+const mmLosangeRadius = (k) => (MM_X_FIT * 25 * Math.SQRT2) / (2 * mmLosangeSize(k));
+
+// Compartiments, dans l'ordre où ils sont numérotés : les quatre carrés (haut,
+// droite, bas, gauche, comme le cube en X), puis les huit triangles dans le sens
+// des aiguilles d'une montre en partant du coin haut gauche.
+const LOSANGE_CELLS = [
+  { key: "c-haut",   label: "losange haut",         carre: [50, 50] },
+  { key: "c-droite", label: "losange droit",        carre: [75, 75] },
+  { key: "c-bas",    label: "losange bas",          carre: [50, 100] },
+  { key: "c-gauche", label: "losange gauche",       carre: [25, 75] },
+  { key: "t-hg",     label: "triangle haut gauche", tri: 0, o: [0, 0] },
+  { key: "t-hd",     label: "triangle haut droit",  tri: 0, o: [50, 0] },
+  { key: "t-dh",     label: "triangle droit haut",  tri: 1, o: [50, 0] },
+  { key: "t-db",     label: "triangle droit bas",   tri: 1, o: [50, 50] },
+  { key: "t-bd",     label: "triangle bas droit",   tri: 2, o: [50, 50] },
+  { key: "t-bg",     label: "triangle bas gauche",  tri: 2, o: [0, 50] },
+  { key: "t-gb",     label: "triangle gauche bas",  tri: 3, o: [0, 50] },
+  { key: "t-gh",     label: "triangle gauche haut", tri: 3, o: [0, 0] },
+];
+
+// Places d'un petit carré dont le coin bas est (bx, by) : grille k × k alignée
+// sur les montants, la première bouteille au fond du V.
+function mmLosangeCarre(bx, by, k, R) {
+  const e1 = [-Math.SQRT1_2, -Math.SQRT1_2], e2 = [Math.SQRT1_2, -Math.SQRT1_2];
+  const out = [];
+  for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) {
+    out.push({
+      x: bx + 2 * R * (i * e1[0] + j * e2[0]),
+      y: by - R * Math.SQRT2 + 2 * R * (i * e1[1] + j * e2[1]),
+      r: R,
+    });
+  }
+  return out;
+}
+
+// Toutes les places du cube à losange, compartiment par compartiment, chacun
+// dans son ordre de remplissage (gravité). Renvoie aussi la taille de chaque
+// compartiment, pour la numérotation.
+const _mmLosangeCache = new Map();
+function mmLosangePack(k) {
+  const s = mmLosangeSize(k);
+  if (_mmLosangeCache.has(s)) return _mmLosangeCache.get(s);
+  const R = mmLosangeRadius(s), nt = mmLosangeTri(s);
+  const cells = LOSANGE_CELLS.map((cell) => {
+    const pts = cell.carre
+      ? mmLosangeCarre(cell.carre[0], cell.carre[1], s, R)
+      : (nt > 0 ? mmXPlacesH(cell.tri, nt, R, 25, cell.o[0], cell.o[1]) : []);
+    return { ...cell, pts: mmXChute(pts, R, true) };
+  });
+  const out = { size: s, R, cells, pts: cells.flatMap((c, ci) => c.pts.map((p) => ({ ...p, cell: ci }))) };
+  _mmLosangeCache.set(s, out);
+  return out;
+}
+
+// Un cube (en X, ou en X à losange) : ses places dans l'ordre des numéros
+// d'emplacement, et ses compartiments. Seul point d'entrée des vues 2D et 3D.
+// Résultat partagé et en lecture seule : la carte l'interroge pour chaque
+// emplacement (libellés, 2D, 3D), on ne le calcule donc qu'une fois par taille.
+const _mmCubeCache = new Map();
+function mmCube(layout, size) {
+  const cle = layout === "x_diamond" ? "d:" + mmLosangeSize(size) : "x:" + mmXSize(size);
+  if (!_mmCubeCache.has(cle)) _mmCubeCache.set(cle, mmCubeCalc(layout, size));
+  return _mmCubeCache.get(cle);
+}
+function mmCubeCalc(layout, size) {
+  if (layout === "x_diamond") {
+    const L = mmLosangePack(size);
+    let first = 0;
+    const cells = L.cells.map((c) => { const o = { label: c.label, first, n: c.pts.length }; first += c.pts.length; return o; });
+    return { variant: "diamond", R: L.R, pts: L.pts, cells };
+  }
+  const n = mmXSize(size), per = mmXPer(n);
+  const pts = [];
+  [0, 1, 2, 3].forEach((t) => mmXPack(t, n).forEach((p) => pts.push({ ...p, cell: t })));
+  return { variant: "x", R: mmXRadius(n), pts,
+           cells: X_TRIANGLES.map((c, t) => ({ label: c.label, first: t * per, n: per })) };
+}
+const mmIsCube = (layout) => layout === "x_rack" || layout === "x_diamond";
+
+// Fusionne des géométries Three.js (position, normale, uv) en une seule (v7.6.2).
+// Pour des pièces qui bougent ensemble et partagent une matière : un seul appel
+// de dessin au lieu d'un par pièce. Les sources sont libérées.
+function mmMergeGeos(THREE, geos) {
+  const names = ["position", "normal", "uv"];
+  let vCount = 0, iCount = 0;
+  for (const g of geos) {
+    vCount += g.attributes.position.count;
+    iCount += g.index ? g.index.count : g.attributes.position.count;
+  }
+  const out = new THREE.BufferGeometry();
+  for (const n of names) {
+    const size = geos[0].attributes[n].itemSize;
+    const arr = new Float32Array(vCount * size);
+    let off = 0;
+    for (const g of geos) { arr.set(g.attributes[n].array, off); off += g.attributes[n].count * size; }
+    out.setAttribute(n, new THREE.BufferAttribute(arr, size));
+  }
+  const idx = new Uint32Array(iCount);
+  let io = 0, vo = 0;
+  for (const g of geos) {
+    const c = g.attributes.position.count;
+    if (g.index) for (let i = 0; i < g.index.count; i++) idx[io++] = g.index.array[i] + vo;
+    else for (let i = 0; i < c; i++) idx[io++] = i + vo;
+    vo += c;
+  }
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  out.computeBoundingSphere();
+  geos.forEach((g) => g.dispose());
   return out;
 }
 
@@ -1780,12 +1937,15 @@ class MillesimeCard extends HTMLElement {
     this._hass = hass;
     if (first) { this._subscribeUpdates(); this._fetchData(); this._loadUserPrefs(); }
     if (first || themeChanged) this._applyTheme();
-    // Re-render léger si la valeur d'un capteur configuré a changé (zones T°/hygro)
-    if (!first && !this._modal && prevHass) {
+    // Un capteur T°/hygro a changé : on ne met à jour QUE ses deux tuiles
+    // (v7.6.2). Avant, toute la carte était redessinée — et, en vue 3D, toute
+    // la scène reconstruite — à chaque nouvelle mesure, soit toutes les
+    // minutes sur une cave équipée de capteurs.
+    if (!first && prevHass) {
       const c = this._data?.cellar || {};
       for (const ent of [c.temp_entity, c.humid_entity]) {
         if (ent && prevHass.states[ent]?.state !== hass.states[ent]?.state) {
-          this._render();
+          if (!this._updateEnvTiles() && !this._modal) this._render();
           break;
         }
       }
@@ -1815,8 +1975,33 @@ class MillesimeCard extends HTMLElement {
 
   // ── WebSocket ────────────────────────────────────────────────────────────────
 
+  // v7.6.2 — Les rechargements simultanés n'en font plus qu'un. Chaque
+  // écriture faisait recharger TOUTE la cave trois fois (l'événement du
+  // serveur, un appel direct, un filet à 600 ms) : trois transferts, trois
+  // rendus, trois reconstructions 3D. Un appel pendant un chargement en cours
+  // demande simplement « encore une fois après », et attend la fin.
   async _fetchData() {
     if (!this._hass) return;
+    if (this._fetchP) { this._fetchAgain = true; return this._fetchP; }
+    this._fetchP = (async () => {
+      do { this._fetchAgain = false; await this._fetchOnce(); } while (this._fetchAgain);
+    })();
+    try { await this._fetchP; } finally { this._fetchP = null; }
+  }
+
+  // Après une écriture. Le serveur émet millesime_updated à chaque
+  // enregistrement, ce qui déclenche déjà le rechargement : on l'attend au lieu
+  // d'en lancer d'autres. Filet : si l'événement n'arrive pas (connexion
+  // perturbée, service qui n'écrit rien), on recharge nous-mêmes.
+  async _refreshAfterWrite() {
+    const recent = () => this._lastEventAt && Date.now() - this._lastEventAt < 2000;
+    const end = Date.now() + 600;
+    while (!recent() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+    if (recent()) { if (this._fetchP) await this._fetchP; return; }
+    await this._fetchData();
+  }
+
+  async _fetchOnce() {
     // (v7.0.0 : l'ancien verrou _squelchUpdates a été retiré — la permutation
     // est désormais atomique côté backend, plus d'états intermédiaires à masquer)
     try {
@@ -1826,6 +2011,12 @@ class MillesimeCard extends HTMLElement {
       // savoir si un emplacement est libre ferait passer pour vide un casier
       // d'une autre cave, qui est en réalité occupé.
       this._rawWines = Array.isArray(raw?.wines) ? raw.wines : [];
+      // v7.6.2 — niveaux d'une superposition comptés depuis la clayette. Le
+      // serveur le signale une fois ses données renumérotées. Tant qu'il ne
+      // l'a pas fait (mise à jour installée, Home Assistant pas encore
+      // redémarré), on lit les emplacements à l'ancienne : l'écran reste juste.
+      this._lvlBottom = raw?.levels_from_bottom === true;
+      this._serverVersion = typeof raw?.version === "string" ? raw.version : null;
       this._data = this._projectCellar(raw);
     } catch (err) {
       console.error("[Millésime] fetchData:", err);
@@ -1995,7 +2186,7 @@ class MillesimeCard extends HTMLElement {
     // Toujours recharger les données (même modale ouverte : _fetchData diffère
     // alors le rendu via _pendingRender, appliqué à la fermeture de la modale)
     this._hass.connection
-      .subscribeEvents(() => this._fetchData(), `${DOMAIN}_updated`)
+      .subscribeEvents(() => { this._lastEventAt = Date.now(); this._fetchData(); }, `${DOMAIN}_updated`)
       .then((u) => { if (this.isConnected) this._unsubs.push(u); else u(); });
     // Progression du rafraîchissement des fiches (pourcentage)
     this._hass.connection
@@ -2041,10 +2232,7 @@ class MillesimeCard extends HTMLElement {
     try {
       await this._hass.callService(DOMAIN, service, data);
       this._closeModal();
-      // Rechargement immédiat (le backend a déjà persisté quand le service rend
-      // la main) + filet de sécurité différé
-      await this._fetchData();
-      setTimeout(() => this._fetchData(), 600);
+      await this._refreshAfterWrite();
       return true;
     } catch (err) {
       this._showToast("error", `Erreur : ${err.message || JSON.stringify(err)}`);
@@ -2375,6 +2563,7 @@ class MillesimeCard extends HTMLElement {
             <option value="semi_lying"     ${rack?.layout === "semi_lying"     ? "selected" : ""}>Semi-couché</option>
             <option value="stacked"        ${rack?.layout === "stacked"        ? "selected" : ""}>Superposition</option>
             <option value="x_rack"         ${rack?.layout === "x_rack"         ? "selected" : ""}>Casier en X (quatre triangles)</option>
+            <option value="x_diamond"      ${rack?.layout === "x_diamond"      ? "selected" : ""}>Cube en X à losange (douze compartiments)</option>
           </select>
           <div class="mm-hint" id="fl-layout-hint"></div>
         </div>
@@ -2384,6 +2573,13 @@ class MillesimeCard extends HTMLElement {
             ${[1, 2, 3, 4, 5, 6].map((k) => `<option value="${k}" ${this._xRows(rack) === k ? "selected" : ""}>${mmXTotal(k)} bouteilles — ${mmXPer(k)} par compartiment</option>`).join("")}
           </select>
           <div class="mm-hint">Les quatre compartiments d'un cube barré d'une croix sont le même triangle, tourné d'un quart de tour : ils tiennent donc tous autant de bouteilles. Comptez combien votre casier en aligne au sol, en bas — 3 au sol, c'est un cube de 24.</div>
+        </div>
+        <div class="mm-field" id="fl-xsize-field" style="display:${rack?.layout === "x_diamond" ? "block" : "none"}">
+          <label class="mm-label">Taille du cube</label>
+          <select class="mm-input" id="fl-xsize">
+            ${[1, 2, 3, 4].map((k) => `<option value="${k}" ${this._xSize(rack) === k ? "selected" : ""}>${mmLosangeTotal(k)} bouteilles — ${k * k} par carré${k > 1 ? `, ${(k - 1) * k / 2} par triangle` : ""}</option>`).join("")}
+          </select>
+          <div class="mm-hint">Comptez les bouteilles le long d'un côté d'un des petits carrés du centre : 2 par côté, c'est un cube de 24.</div>
         </div>
         <div class="mm-field" id="fl-depth-field">
           <label class="mm-label">Rangées en profondeur</label>
@@ -2478,17 +2674,18 @@ class MillesimeCard extends HTMLElement {
       const orientation = box.querySelector("#fl-orientation").value;
       const depth = Math.max(1, Math.min(2, parseInt(box.querySelector("#fl-depth")?.value, 10) || 1));
       const xrows = mmXSize(box.querySelector("#fl-xrows")?.value);
+      const xsize = mmLosangeSize(box.querySelector("#fl-xsize")?.value);
       const levels = layout === "stacked"
         ? (parseInt(box.querySelector("#fl-levels")?.value) || 2) : 1;
       const targetCellar = box.querySelector("#fl-cellar")?.value || this._cellarId || undefined;
       let ok;
       if (rack) {
-        ok = await this._callService("update_rack", { rack_id: rack.id, cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, style });
+        ok = await this._callService("update_rack", { rack_id: rack.id, cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, xsize, orientation, style });
       } else {
-        const slots = layout === "x_rack"
-          ? mmXTotal(xrows)
+        const slots = layout === "x_rack" ? mmXTotal(xrows)
+          : layout === "x_diamond" ? mmLosangeTotal(xsize)
           : cols * shelves * levels * depth;
-        ok = await this._callService("add_rack", { cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, orientation, slots, style });
+        ok = await this._callService("add_rack", { cellar_id: targetCellar, name, columns: cols, shelves, layout, levels, depth, xrows, xsize, orientation, slots, style });
       }
       if (ok && back) this._openModal("racks");
     });
@@ -2502,6 +2699,7 @@ class MillesimeCard extends HTMLElement {
       semi_lying:     "Bouteilles couchées et inclinées (~32°), une extrémité posée et l'autre relevée vers l'arrière, comme sur une clayette en pente.",
       stacked:        "Bouteilles empilées en 2 à 4 niveaux sur chaque clayette, comme dans les caves à forte densité.",
       x_rack:         "Cube barré d'une croix : quatre compartiments triangulaires, bouteilles vues par le bout. Ni colonne ni étagère — seule compte la taille du cube.",
+      x_diamond:      "Cube barré d'une croix, avec un losange qui relie le milieu des côtés : quatre petits carrés au centre, huit petits triangles contre les parois. Bouteilles vues par le bout.",
     };
     const layoutSel = box.querySelector("#fl-layout");
     const orientSel = box.querySelector("#fl-orientation");
@@ -2516,9 +2714,11 @@ class MillesimeCard extends HTMLElement {
       if (levelsField) levelsField.style.display = v === "stacked" ? "block" : "none";
       // Le casier en X n'a ni colonne, ni étagère, ni profondeur : ces réglages
       // disparaissent au profit de la taille du cube.
-      const isX = v === "x_rack";
+      const isX = mmIsCube(v);
       const xcapsField = box.querySelector("#fl-xcaps-field");
-      if (xcapsField) xcapsField.style.display = isX ? "block" : "none";
+      if (xcapsField) xcapsField.style.display = v === "x_rack" ? "block" : "none";
+      const xsizeField = box.querySelector("#fl-xsize-field");
+      if (xsizeField) xsizeField.style.display = v === "x_diamond" ? "block" : "none";
       const depthField = box.querySelector("#fl-depth-field");
       if (depthField) depthField.style.display = isX ? "none" : "block";
       box.querySelector("#fl-cols")?.closest(".mm-row")?.style.setProperty("display", isX ? "none" : "flex");
@@ -2557,12 +2757,14 @@ class MillesimeCard extends HTMLElement {
       if (!warn) return;
       if (!rack || !placed.length) { warn.style.display = "none"; return; }
       const v = layoutSel.value;
-      const isX = v === "x_rack";
+      const isX = mmIsCube(v);
       const cols = parseInt(box.querySelector("#fl-cols")?.value) || 8;
       const shelves = parseInt(box.querySelector("#fl-shelves")?.value) || 2;
       const levels = v === "stacked" ? (parseInt(box.querySelector("#fl-levels")?.value) || 2) : 1;
       const depth = Math.max(1, Math.min(2, parseInt(box.querySelector("#fl-depth")?.value, 10) || 1));
-      const total = isX ? mmXTotal(mmXSize(box.querySelector("#fl-xrows")?.value)) : cols * shelves * levels * depth;
+      const total = v === "x_rack" ? mmXTotal(mmXSize(box.querySelector("#fl-xrows")?.value))
+        : v === "x_diamond" ? mmLosangeTotal(box.querySelector("#fl-xsize")?.value)
+        : cols * shelves * levels * depth;
       const n = placed.length;
       const lost = placed.filter(sl => (sl.slot ?? 0) >= total).length;
       const msgs = [];
@@ -2579,7 +2781,7 @@ class MillesimeCard extends HTMLElement {
       warn.innerHTML = `⚠️ ${msgs.map(esc).join(" ")}<br>Pour garder ${n > 1 ? "chaque bouteille à sa place" : "la bouteille à sa place"}, créez plutôt un nouveau casier puis déplacez-${n > 1 ? "les" : "la"} avec <b>Sélection › 🚚 Déplacer</b>.`;
       warn.style.display = "block";
     };
-    ["#fl-depth", "#fl-layout", "#fl-cols", "#fl-shelves", "#fl-levels", "#fl-xrows"].forEach((sel) => {
+    ["#fl-depth", "#fl-layout", "#fl-cols", "#fl-shelves", "#fl-levels", "#fl-xrows", "#fl-xsize"].forEach((sel) => {
       const el = box.querySelector(sel);
       el?.addEventListener("change", geoWarn);
       el?.addEventListener("input", geoWarn);
@@ -3560,8 +3762,7 @@ class MillesimeCard extends HTMLElement {
         this._closeModal();
         // Rechargement immédiat (tous les add_wine/add_slot sont déjà persistés
         // à ce stade) + filet de sécurité différé
-        await this._fetchData();
-        setTimeout(() => this._fetchData(), 600);
+        await this._refreshAfterWrite();
       } catch (err) {
         this._showToast("error", `Erreur : ${err.message || JSON.stringify(err)}`);
       }
@@ -3599,8 +3800,10 @@ class MillesimeCard extends HTMLElement {
     const slotInput = box.querySelector(`#${slotInputId}`);
     if (!picker || !rack) return;
 
-    const cols  = rack.columns || 8;
-    const total = this._rackGeom(rack).total;
+    const geo   = this._rackGeom(rack);
+    // Un cube n'a pas de colonnes : la grille du sélecteur n'est qu'une liste.
+    const cols  = geo.kind === "x" ? 8 : (rack.columns || 8);
+    const total = geo.total;
     // Toutes caves : un casier d'une autre cave est occupé pour de vrai, même
     // si la cave affichée n'en sait rien.
     const occupied = {};
@@ -3616,7 +3819,12 @@ class MillesimeCard extends HTMLElement {
       : new Set([parseInt(slotInput.value) || 0]);
 
     let dots = "";
-    for (let i = 0; i < total; i++) {
+    // v7.6.2 — la grille se lit comme le casier : en superposition, la couche
+    // posée sur la clayette en bas ; en profondeur, le rang du fond au-dessus.
+    const order = [];
+    for (const vr of this._visualRows(rack, Math.ceil(total / cols)))
+      for (let c = 0; c < cols; c++) { const i = vr * cols + c; if (i < total) order.push(i); }
+    for (const i of order) {
       const bt   = occupied[i];
       const wt   = bt ? (WINE_TYPES[bt.type] || WINE_TYPES.red) : null;
       const isSel = !bt && selected.has(i);
@@ -3627,18 +3835,10 @@ class MillesimeCard extends HTMLElement {
     }
 
     const selArr = [...selected].sort((a, b) => a - b);
-    // Affichage humain (1-based) : « ét. X · n°Y » (+ niveau en superposition),
-    // l'étagère omise s'il n'y en a qu'une
-    const pkLevels = rack.layout === "stacked" ? Math.max(1, Math.min(4, rack.levels || 1)) : 1;
-    const multiShelf = (rack.shelves || Math.ceil(total / (cols * pkLevels))) > 1;
-    const fmtSlot = (n) => {
-      const pos = (n % cols) + 1;
-      if (pkLevels > 1) {
-        const vr = Math.floor(n / cols);
-        return `ét. ${Math.floor(vr / pkLevels) + 1} · niv. ${(vr % pkLevels) + 1} · n°${pos}`;
-      }
-      return multiShelf ? `ét. ${Math.floor(n / cols) + 1} · n°${pos}` : `n°${pos}`;
-    };
+    // Affichage humain : le même libellé que partout ailleurs (v7.6.2). Le
+    // sélecteur avait sa propre formule, qui ignorait la profondeur : sur une
+    // clayette profonde en superposition, il annonçait une « ét. 2 » inexistante.
+    const fmtSlot = (n) => this._slotWhere(rack, n);
     const label = multiSelect
       ? `${selArr.length} emplacement${selArr.length > 1 ? "s" : ""} sélectionné${selArr.length > 1 ? "s" : ""} : <strong>${selArr.map(fmtSlot).join(", ")}</strong>`
       : `Emplacement sélectionné : <strong>${fmtSlot(selArr[0])}</strong>`;
@@ -3683,13 +3883,20 @@ class MillesimeCard extends HTMLElement {
     return MM_X_MAX;
   }
 
+  // Taille d'un cube à losange : k bouteilles par côté d'un petit carré.
+  _xSize(rack) { return mmLosangeSize(rack?.xsize); }
+
   _rackGeom(rack) {
-    if (rack?.layout === "x_rack") {
-      const rows = this._xRows(rack);
-      const per  = mmXPer(rows);
-      return { kind: "x", rows, per, radius: mmXRadius(rows),
+    // Cubes (en X, ou en X à losange) : pas de grille. Les places viennent du
+    // pavage à 45° (mmCube), dans l'ordre des numéros d'emplacement.
+    if (mmIsCube(rack?.layout)) {
+      const diamond = rack.layout === "x_diamond";
+      const rows = diamond ? this._xSize(rack) : this._xRows(rack);
+      const cube = mmCube(rack.layout, rows);
+      return { kind: "x", variant: cube.variant, rows, cube, radius: cube.R,
+               per: diamond ? 0 : mmXPer(rows),
                cols: 1, levels: 1, depth: 1, shelves: 1,
-               rowsPerShelf: 1, total: 4 * per };
+               rowsPerShelf: 1, total: cube.pts.length };
     }
     const cols    = rack?.columns || 8;
     const levels  = rack?.layout === "stacked" ? Math.max(1, Math.min(4, rack.levels || 1)) : 1;
@@ -3702,12 +3909,44 @@ class MillesimeCard extends HTMLElement {
     return { cols, levels, depth, shelves, total, rowsPerShelf: levels * depth };
   }
 
+  // Hauteur d'un niveau dans sa pile, 0 = posé sur la clayette (v7.6.2).
+  // Le serveur renumérote les superpositions une fois ; avant cela (mise à jour
+  // pas encore redémarrée), le niveau 0 des données est encore le haut.
+  _lvlUp(level, levels) {
+    return this._lvlBottom ? level : levels - 1 - level;
+  }
+
+  // Rangées virtuelles d'un casier dans l'ordre où on les voit, de haut en bas :
+  // étagère par étagère (la 1re en haut), dans chaque étagère les niveaux du
+  // haut de la pile vers la clayette, et pour une clayette profonde le rang du
+  // fond avant celui de devant (il est dessiné au-dessus).
+  _visualRows(rack, vrows) {
+    const g = this._rackGeom(rack);
+    if (g.kind === "x") return Array.from({ length: vrows }, (_, i) => i);
+    const out = [];
+    const perShelf = g.levels * g.depth;
+    const shelvesN = Math.ceil(vrows / perShelf);
+    const ranks = g.depth > 1 ? [1, 0] : [0];
+    for (let sh = 0; sh < shelvesN; sh++) {
+      for (let h = g.levels - 1; h >= 0; h--) {
+        const level = this._lvlBottom ? h : g.levels - 1 - h;
+        for (const rank of ranks) {
+          const vr = (sh * g.levels + level) * g.depth + rank;
+          if (vr < vrows) out.push(vr);
+        }
+      }
+    }
+    return out;
+  }
+
   // Décompose un numéro d'emplacement en position physique.
   _slotPos(rack, slot) {
     const g = this._rackGeom(rack);
     if (g.kind === "x") {
-      const t = Math.max(0, Math.min(3, Math.floor(slot / g.per)));
-      return { ...g, triangle: t, n: slot - t * g.per };
+      const cells = g.cube.cells;
+      let ci = cells.length - 1;
+      while (ci > 0 && slot < cells[ci].first) ci--;
+      return { ...g, triangle: ci, cell: cells[ci], n: slot - cells[ci].first };
     }
     const col = (slot % g.cols);
     const vr  = Math.floor(slot / g.cols);
@@ -3718,28 +3957,30 @@ class MillesimeCard extends HTMLElement {
     return { ...g, col, vr, rank, level, shelf };
   }
 
+  // Où est l'emplacement dans son casier, sans le nom du casier :
+  // « ét. 2 · niv. 1 · rang arrière · n°3 », « losange haut · n°4 »…
+  _slotWhere(rack, slot) {
+    const p = this._slotPos(rack, slot);
+    if (p.kind === "x") return `${p.cell.label} · n°${p.n + 1}`;
+    const shelves = rack.shelves || Math.ceil(p.total / (p.cols * p.rowsPerShelf));
+    const parts = [];
+    if (shelves > 1) parts.push(`ét. ${p.shelf + 1}`);
+    // v7.6.2 : niveau 1 = celui qui repose sur la clayette.
+    if (p.levels > 1) parts.push(`niv. ${this._lvlUp(p.level, p.levels) + 1}`);
+    // Le rang n'est pas un détail d'affichage : la bouteille du fond ne se sort
+    // pas sans déplacer celle de devant.
+    if (p.depth > 1) parts.push(p.rank === 0 ? "rang avant" : "rang arrière");
+    parts.push(`n°${p.col + 1}`);
+    return parts.join(" · ");
+  }
+
   _slotLabel(s) {
     // v7.1.8 : recherche dans TOUTES les caves — depuis que le transfert entre
     // caves est possible, une bouteille peut se trouver hors de la cave
     // affichée ; sans cela son emplacement s'affichait comme un identifiant brut.
     const rack = this._findRack(s.rack_id);
     if (!rack) return `${s.rack_id} · n°${(s.slot || 0) + 1}`;
-    const p = this._slotPos(rack, s.slot || 0);
-    if (p.kind === "x") {
-      const body = `${rack.name} · ${X_TRIANGLES[p.triangle].label} · n°${p.n + 1}`;
-      const cur0 = this._data?.cellar?.id;
-      return (rack._cellarId && cur0 && rack._cellarId !== cur0 && rack._cellarName)
-        ? `${rack._cellarName} · ${body}` : body;
-    }
-    const shelves = rack.shelves || Math.ceil(p.total / (p.cols * p.rowsPerShelf));
-    const parts = [rack.name];
-    if (shelves > 1) parts.push(`ét. ${p.shelf + 1}`);
-    if (p.levels > 1) parts.push(`niv. ${p.level + 1}`);
-    // Le rang n'est pas un détail d'affichage : la bouteille du fond ne se sort
-    // pas sans déplacer celle de devant.
-    if (p.depth > 1) parts.push(p.rank === 0 ? "rang avant" : "rang arrière");
-    parts.push(`n°${p.col + 1}`);
-    const body = parts.join(" · ");
+    const body = `${rack.name} · ${this._slotWhere(rack, s.slot || 0)}`;
     // Nom de cave en préfixe si la bouteille est dans une AUTRE cave que l'affichée
     const cur = this._data?.cellar?.id;
     return (rack._cellarId && cur && rack._cellarId !== cur && rack._cellarName)
@@ -4050,8 +4291,7 @@ class MillesimeCard extends HTMLElement {
       }
       const added = slots.length - failed.length;
       this._closeModal();
-      await this._fetchData();
-      setTimeout(() => this._fetchData(), 600);
+      await this._refreshAfterWrite();
       if (failed.length) {
         this._showToast("warning", `${added} emplacement(s) ajouté(s), ${failed.length} en échec (n° ${failed.map(n => n + 1).join(", ")}).`);
       } else {
@@ -4161,7 +4401,7 @@ class MillesimeCard extends HTMLElement {
       btnRemove.textContent = "⏳ Retrait...";
       try {
         await this._hass.callService(DOMAIN, "release_bottles", { items, reason: "remove" });
-        await this._fetchData();
+        await this._refreshAfterWrite();
         const updatedWine = (this._data?.wines || []).find((w) => w.id === wine.id);
         this._showToast("success", `${items.length} bouteille${items.length > 1 ? "s" : ""} retirée${items.length > 1 ? "s" : ""} ✓`);
         if (updatedWine && (updatedWine.slots?.length || 0) > 0) {
@@ -4295,8 +4535,7 @@ class MillesimeCard extends HTMLElement {
           comment:  box.querySelector("#se-comment")?.value?.trim() || "",
         });
         this._closeModal();
-        await this._fetchData();
-        setTimeout(() => this._fetchData(), 600);
+        await this._refreshAfterWrite();
         if (moved) this._showToast("success", "Bouteille déplacée ✓");
       } catch (err) {
         this._showToast("error", `Erreur : ${err.message || JSON.stringify(err)}`);
@@ -4419,8 +4658,7 @@ class MillesimeCard extends HTMLElement {
       try {
         await this._hass.callService(DOMAIN, "drink_bottle", payload);
         this._closeModal();
-        await this._fetchData();
-        setTimeout(() => this._fetchData(), 600);
+        await this._refreshAfterWrite();
         this._showToast(
           "success",
           pending
@@ -4711,8 +4949,7 @@ class MillesimeCard extends HTMLElement {
         this._bulkSel?.clear();
         this._selected = null;
         this._closeModal();
-        await this._fetchData();
-        setTimeout(() => this._fetchData(), 600);
+        await this._refreshAfterWrite();
         this._showToast("success",
           reason === "sell"
             ? `Vente de ${items.length} bouteille${items.length > 1 ? "s" : ""} enregistrée 💰`
@@ -4915,8 +5152,7 @@ class MillesimeCard extends HTMLElement {
         if (!(await this._confirm("Supprimer cette dégustation du journal ?"))) return;
         try {
           await this._hass.callService(DOMAIN, "delete_tasting", { tasting_id: btn.dataset.delTasting });
-          await new Promise((r) => setTimeout(r, 500));
-          await this._fetchData();
+          await this._refreshAfterWrite();
           refreshJournal();
         } catch (err) {
           this._showToast("error", "Erreur : " + (err.message || err));
@@ -4929,8 +5165,7 @@ class MillesimeCard extends HTMLElement {
         if (!(await this._confirm("Supprimer cette sortie du journal ?\n(Les bouteilles restent retirées de la cave.)"))) return;
         try {
           await this._hass.callService(DOMAIN, "delete_exit", { exit_id: btn.dataset.delExit });
-          await new Promise((r) => setTimeout(r, 500));
-          await this._fetchData();
+          await this._refreshAfterWrite();
           refreshJournal();
         } catch (err) {
           this._showToast("error", "Erreur : " + (err.message || err));
@@ -5006,8 +5241,7 @@ class MillesimeCard extends HTMLElement {
           drunk_date: drunkDate,
           pending_review: false,
         });
-        await this._fetchData();
-        setTimeout(() => this._fetchData(), 500);
+        await this._refreshAfterWrite();
         this._showToast("success", "Dégustation mise à jour ✓");
         this._openModal("journal", { tab: "tasting" });
       } catch (err) {
@@ -5143,8 +5377,7 @@ class MillesimeCard extends HTMLElement {
               <span class="vlist-count" style="color:${t.color}">${tCount}</span>
             </div>
             ${regionNames.map((rg) => {
-              const items = regions[rg].sort((a, b) => (a.w?.name || a.name || "").localeCompare(b.name || ""));
-              const rCount = items.reduce((a, w) => a + slotCount(w), 0);
+              const items = regions[rg].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
               return `
               <div class="vlist-region-head">${esc(regionLabel(rg))}</div>
               ${items.map((w) => {
@@ -5259,7 +5492,6 @@ class MillesimeCard extends HTMLElement {
       : `<div class="vlist">
           ${racks.map((rack, fi) => {
             const rackName = rack.name || `Casier ${fi + 1}`;
-            const cols = rack.columns || 8;
             const capacity = this._rackGeom(rack).total;
             const entries = (byRack[rack.id] || []).sort((a, b) => a.slot - b.slot);
             const n = entries.length;
@@ -5780,6 +6012,7 @@ class MillesimeCard extends HTMLElement {
     const LAYOUT = {
       side_by_side: "Côte à côte", alternating: "Tête-bêche", alternating_2d: "Tête-bêche alterné",
       quinconce: "Quinconce", semi_lying: "Semi-couché", stacked: "Superposition", x_rack: "Casier en X",
+      x_diamond: "Cube à losange",
     };
     const occ = {};
     for (const w of this._allWines()) for (const s of (w.slots || [])) occ[s.rack_id] = (occ[s.rack_id] || 0) + 1;
@@ -5942,7 +6175,7 @@ class MillesimeCard extends HTMLElement {
       console.error("[Millésime] list_sensors:", err);
     }
 
-    const opt = (s, sel) => `<option value="${s.entity_id}" ${s.entity_id === sel ? "selected" : ""}>${s.name}${s.unit ? ` (${s.state}${s.unit})` : ""}</option>`;
+    const opt = (s, sel) => `<option value="${esc(s.entity_id)}" ${s.entity_id === sel ? "selected" : ""}>${esc(s.name)}${s.unit ? ` (${esc(s.state)}${esc(s.unit)})` : ""}</option>`;
     const fill = (sel, primary, current) => {
       if (!sel) return;
       const list = Array.isArray(primary) ? primary : [];
@@ -5965,8 +6198,7 @@ class MillesimeCard extends HTMLElement {
           temp_entity: tSel.value || null,
           humid_entity: hSel.value || null,
         });
-        await new Promise(r => setTimeout(r, 400));
-        await this._fetchData();
+        await this._refreshAfterWrite();
         this._closeModal();
         this._showToast("success", "Capteurs enregistrés ✓");
       } catch (err) {
@@ -6236,8 +6468,7 @@ class MillesimeCard extends HTMLElement {
         this._closeModal();
         this._bulkMode = false;
         this._bulkSel?.clear();
-        await this._fetchData();
-        setTimeout(() => this._fetchData(), 600);
+        await this._refreshAfterWrite();
         const cave = rack._cellarName ? ` (${rack._cellarName})` : "";
         this._showToast("success", `${faits} bouteille${faits > 1 ? "s" : ""} déplacée${faits > 1 ? "s" : ""} vers ${rack.name}${cave} ✓`);
       } catch (err) {
@@ -6314,7 +6545,7 @@ class MillesimeCard extends HTMLElement {
           });
         }
         this._closeModal();
-        setTimeout(() => this._fetchData(), 600);
+        this._refreshAfterWrite();
         const cave = destRack._cellarName ? ` (${destRack._cellarName})` : "";
         this._showToast("success", `${toMove.length} bouteille(s) déplacée(s) vers ${destRack.name}${cave} ✓`);
       } catch (err) {
@@ -6384,8 +6615,7 @@ class MillesimeCard extends HTMLElement {
       try {
         // Appel direct (sans fermer le modal) ; laisser le backend persister avant de relire
         await this._hass.callService(DOMAIN, "value_snapshot", {});
-        await new Promise(r => setTimeout(r, 600));
-        await this._fetchData();
+        await this._refreshAfterWrite();
         // Rafraîchir le contenu du modal en place
         box.innerHTML = this._historyHTML();
         this._bindHistory(box);
@@ -6657,7 +6887,43 @@ class MillesimeCard extends HTMLElement {
         <div id="bulk-bar-zone">${this._renderBulkBarHTML()}</div>
       </div>`);
     this._bindCardListeners(data, wines);
+    this._renderVersionBanner();
     if (this._view === "3d") this._mount3D(); else this._unmount3D();
+  }
+
+  // ── Carte et serveur de versions différentes (v7.6.2) ───────────────────────
+  // Après une mise à jour, deux pièges : l'app garde l'ancienne carte en cache
+  // (fafane84 n'a pas vu la 7.6.0), ou Home Assistant n'a pas encore été
+  // redémarré et l'ancien serveur tourne toujours. Les deux se lisent ici.
+  _versionGap() {
+    if (!this._data || this._serverVersion === undefined) return null;
+    const card = MILLESIME_CARD_VERSION, srv = this._serverVersion;
+    if (srv === card) return null;
+    const num = (v) => String(v || "0").split(".").map((x) => parseInt(x, 10) || 0);
+    const cmp = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+    // Serveur muet (7.6.1 ou avant) ou plus ancien : il reste à redémarrer.
+    if (!srv || cmp(srv, card) < 0) return { kind: "restart", card, srv };
+    return { kind: "reload", card, srv };
+  }
+
+  _renderVersionBanner() {
+    const gap = this._versionGap();
+    const root = this.shadowRoot?.querySelector(".card");
+    if (!gap || !root || this._versionBannerClosed === `${gap.kind}:${gap.srv}`) return;
+    const div = document.createElement("div");
+    div.className = "mm-ver-banner";
+    div.setAttribute("role", "status");
+    div.innerHTML = gap.kind === "reload"
+      ? `<span>🔄 Millésime ${esc(gap.srv)} est installé, mais cet écran affiche encore la ${esc(gap.card)}. Rechargez la page (sur l'app mobile : vider le cache du frontend).</span>
+         <button class="mm-ver-btn" data-ver-reload>Recharger</button><button class="mm-ver-x" data-ver-close title="Masquer">✕</button>`
+      : `<span>⚙️ Millésime ${esc(gap.card)} est installé : redémarrez Home Assistant pour terminer la mise à jour${gap.srv ? ` (le serveur tourne encore en ${esc(gap.srv)})` : ""}.</span>
+         <button class="mm-ver-x" data-ver-close title="Masquer">✕</button>`;
+    root.prepend(div);
+    div.querySelector("[data-ver-reload]")?.addEventListener("click", () => { try { location.reload(); } catch (e) {} });
+    div.querySelector("[data-ver-close]")?.addEventListener("click", () => {
+      this._versionBannerClosed = `${gap.kind}:${gap.srv}`;
+      div.remove();
+    });
   }
 
   _renderHeader(data, wines) {
@@ -6825,6 +7091,9 @@ class MillesimeCard extends HTMLElement {
             </div>
           </div>
           <div class="mm-opt-tokens" id="opt-tokens">Consommation IA du jour : chargement…</div>
+          <div class="mm-opt-version" id="opt-version">Millésime ${esc(MILLESIME_CARD_VERSION)}${
+            this._serverVersion && this._serverVersion !== MILLESIME_CARD_VERSION
+              ? ` · serveur ${esc(this._serverVersion)}` : this._serverVersion === null ? " · serveur à redémarrer" : ""}</div>
         </div>
       </div>`;
   }
@@ -7913,17 +8182,39 @@ class MillesimeCard extends HTMLElement {
     };
   }
 
-  _renderFilters() {
+  // Textes des tuiles capteurs : une seule source pour le rendu complet et
+  // pour la mise à jour partielle.
+  _envTexts() {
     const cellar = this._data?.cellar || {};
     const temp = this._sensorVal(cellar.temp_entity);
     const humid = this._sensorVal(cellar.humid_entity);
+    return {
+      temp:  `🌡️ ${temp ? `${temp.value}${temp.unit || "°"}` : "—"}`,
+      humid: `💧 ${humid ? `${humid.value}${humid.unit || "%"}` : "—"}`,
+    };
+  }
+
+  // Mise à jour des deux tuiles seules. false si elles ne sont pas à l'écran.
+  _updateEnvTiles() {
+    const r = this.shadowRoot;
+    const t = r?.querySelector("#env-temp .env-value"), h = r?.querySelector("#env-humid .env-value");
+    if (!t || !h) return false;
+    const tx = this._envTexts();
+    if (t.textContent !== tx.temp) t.textContent = tx.temp;
+    if (h.textContent !== tx.humid) h.textContent = tx.humid;
+    return true;
+  }
+
+  _renderFilters() {
+    const cellar = this._data?.cellar || {};
+    const tx = this._envTexts();
     return `
       <div class="env-row">
         <div class="env-box ${cellar.temp_entity ? "env-clickable" : "env-empty"}" id="env-temp" title="Température">
-          <span class="env-value">🌡️ ${temp ? `${temp.value}${temp.unit || "°"}` : "—"}</span>
+          <span class="env-value">${esc(tx.temp)}</span>
         </div>
         <div class="env-box ${cellar.humid_entity ? "env-clickable" : "env-empty"}" id="env-humid" title="Hygrométrie">
-          <span class="env-value">💧 ${humid ? `${humid.value}${humid.unit || "%"}` : "—"}</span>
+          <span class="env-value">${esc(tx.humid)}</span>
         </div>
         <button type="button" class="env-box env-clickable env-bulk-btn ${this._bulkMode ? "env-bulk-btn--active" : ""}"
           id="btn-bulk-mode" title="Sélection multiple : déplacer, vendre, offrir ou retirer plusieurs bouteilles">
@@ -8009,8 +8300,7 @@ class MillesimeCard extends HTMLElement {
         await this._hass.callService(DOMAIN, "release_bottles", { items, reason: "remove" });
         this._bulkMode = false;
         this._bulkSel.clear();
-        await this._fetchData();
-        setTimeout(() => this._fetchData(), 600);
+        await this._refreshAfterWrite();
         this._showToast("success", `${items.length} bouteille${items.length > 1 ? "s" : ""} retirée${items.length > 1 ? "s" : ""} ✓`);
       } catch (err) {
         this._showToast("error", "Erreur : " + (err.message || err));
@@ -9098,12 +9388,9 @@ class MillesimeCard extends HTMLElement {
       // Le casier en X ne se range pas en grille : on dessine le cube, sa croix
       // et les bouteilles vues par le bout, à leur place dans chaque triangle.
       const xg = this._rackGeom(rack);
-      // Un seul rayon pour les quatre compartiments : même contenance, même diamètre.
-      const xR = xg.radius;
       let pins = "";
-      [0, 1, 2, 3].forEach((t) => {
-        mmXPack(t, xg.rows).forEach((pt, k) => {
-          const i = t * xg.per + k;
+      {
+        xg.cube.pts.forEach((pt, i) => {
           const entry = slotMap[i];
           const wine = entry?.wine || null;
           const wt = wine ? (WINE_TYPES[wine.type] || WINE_TYPES.red) : null;
@@ -9128,12 +9415,13 @@ class MillesimeCard extends HTMLElement {
             <title>${esc(title)}</title>
           </g>`;
         });
-      });
+      }
+      const losange = xg.variant === "diamond";
       dotsStyle = "display:block";
       dots = `<svg class="xr-svg" viewBox="-3 -3 106 106" role="img"
-          aria-label="Casier en X — ${total} emplacement${total > 1 ? "s" : ""}">
+          aria-label="${losange ? "Cube en X à losange" : "Casier en X"} — ${total} emplacement${total > 1 ? "s" : ""}">
         <rect class="xr-box" x="0" y="0" width="100" height="100" rx="2"/>
-        <path class="xr-cross" d="M0 0 L100 100 M100 0 L0 100"/>
+        <path class="xr-cross" d="M0 0 L100 100 M100 0 L0 100${losange ? " M50 0 L100 50 L50 100 L0 50 Z" : ""}"/>
         ${pins}
       </svg>`;
     } else if (depth > 1) {
@@ -9143,21 +9431,28 @@ class MillesimeCard extends HTMLElement {
       // bouteille n'en cache une autre.
       dotsStyle = `grid-template-columns:repeat(${cols * 2 + 1},1fr);grid-auto-rows:auto;padding-top:4px`;
       const vrows = Math.ceil(total / cols);
-      const shelvesN = Math.ceil(vrows / depth);
-      for (let sh = 0; sh < shelvesN; sh++) {
-        for (const rank of [1, 0]) {                 // le fond d'abord, donc au-dessus
-          const vr = sh * depth + rank;
-          if (vr >= vrows) continue;
-          for (let col = 0; col < cols; col++) {
-            const i = vr * cols + col;
-            if (i >= total) break;
-            const gc = rank === 1 ? col * 2 + 2 : col * 2 + 1;
-            dots += _dot(i, `grid-column:${gc}/span 2`, rank === 1 ? " dot-cell--back" : "");
-          }
+      // Ordre visuel (v7.6.2) : le fond avant le devant, donc au-dessus ; en
+      // superposition, le haut de la pile avant la couche posée sur la clayette.
+      for (const vr of this._visualRows(rack, vrows)) {
+        const rank = vr % depth;
+        for (let col = 0; col < cols; col++) {
+          const i = vr * cols + col;
+          if (i >= total) break;
+          const gc = rank === 1 ? col * 2 + 2 : col * 2 + 1;
+          dots += _dot(i, `grid-column:${gc}/span 2`, rank === 1 ? " dot-cell--back" : "");
         }
       }
     } else {
-      for (let i = 0; i < total; i++) dots += _dot(i);
+      // Superposition (v7.6.2) : on dessine la pile comme on la voit, la couche
+      // posée sur la clayette en bas. Pour les autres casiers, l'ordre est inchangé.
+      const vrows = Math.ceil(total / cols);
+      for (const vr of this._visualRows(rack, vrows)) {
+        for (let col = 0; col < cols; col++) {
+          const i = vr * cols + col;
+          if (i >= total) break;
+          dots += _dot(i);
+        }
+      }
     }
 
     // Un casier = un meuble : largeur proportionnelle à ses colonnes (cellules de
@@ -9216,7 +9511,7 @@ class MillesimeCard extends HTMLElement {
     } catch (err) {
       this._showToast("error", `Erreur permutation : ${err.message || JSON.stringify(err)}`);
     }
-    await this._fetchData();           // un seul rendu, avec l'état final
+    await this._refreshAfterWrite();   // un seul rendu, avec l'état final
   }
 
   // ════════════════════════════════════════════════════════════════════
@@ -9390,7 +9685,12 @@ class MillesimeCard extends HTMLElement {
         hUnits: meta.h,
         // Extrémité avant (pointe du bouchon, plaque comprise sur l'effervescent)
         tip:    o.corkY + o.corkH / 2 - meta.half + (o.muselet ? 0.09 : 0),
-        body:   xf(new THREE.LatheGeometry(this._bottleProfile(THREE, kind), 48)),
+        // v7.6.2 — 32 segments au lieu de 48 : le corps faisait 89 % des
+        // triangles de la scène, pour un écart à l'écran sous le seuil visible.
+        body:   xf(new THREE.LatheGeometry(this._bottleProfile(THREE, kind), 32)),
+        // Le vin vu à travers le verre teinté : même profil, plus grossier
+        // (il n'a pas de reflet propre, ses facettes ne se voient pas).
+        bodyIn: xf(new THREE.LatheGeometry(this._bottleProfile(THREE, kind), 20)),
         cap:    o.capPts
           ? xf(new THREE.LatheGeometry(o.capPts.map(([r, y]) => new THREE.Vector2(r, y)), 24))
           : xf(new THREE.CylinderGeometry(o.capR, o.capR2 || o.capR, o.capH, 24).translate(0, o.capY, 0)),
@@ -9426,7 +9726,9 @@ class MillesimeCard extends HTMLElement {
           cg.rotateY(a);
           return cg;
         });
-        set.muselet = [ring, rim, ...wires, ...clips].map(xf);
+        // Dix pièces (bague, chapeau, quatre fils, quatre agrafes) qui ne se
+        // séparent jamais : une seule géométrie, donc un seul appel de dessin.
+        set.muselet = [mmMergeGeos(THREE, [ring, rim, ...wires, ...clips].map(xf))];
         set.plaque  = xf(new THREE.SphereGeometry(0.155, 22, 12, 0, Math.PI * 2, 0, Math.PI / 2)
           .scale(1, 0.22, 1).translate(0, headY + 0.050, 0));
         set.plaqueDecal = xf(new THREE.CircleGeometry(0.118, 24).rotateX(-Math.PI / 2).translate(0, headY + 0.088, 0));
@@ -9501,6 +9803,7 @@ class MillesimeCard extends HTMLElement {
     const contactMat = new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false });
     const contactGeo = new THREE.PlaneGeometry(1.05, 3.5);
     contactGeo.rotateX(-Math.PI / 2);
+    const contactSpots = [];   // v7.6.2 : une ombre de contact par bouteille, fusionnées
 
     // ── Matériaux par type de vin ──
     // TOUTES les bouteilles sont en verre transparent (le vin, à la couleur du
@@ -9830,8 +10133,12 @@ class MillesimeCard extends HTMLElement {
     let yCursor = 0;                           // haut du casier courant
 
     racks.forEach((rack, fi) => {
-      const cols  = rack.columns || 8;
       const layout = rack.layout || "side_by_side";
+      // v7.6.2 — un cube n'a pas de colonnes : une place par « rangée ». Le
+      // formulaire laisse pourtant `columns` à sa valeur (8 par défaut) ; avec
+      // elle, la 3D entassait toutes les bouteilles d'un cube en X sur quelques
+      // points. Le bon nombre de places vient du pavage, pas de ce champ.
+      const cols  = mmIsCube(layout) ? 1 : (rack.columns || 8);
       // Superposition : les bouteilles s'empilent en 2 à 4 couches par clayette.
       // La grille de slots reste linéaire : chaque « rangée virtuelle » est une
       // couche ; `levels` rangées consécutives partagent la même planche.
@@ -9855,22 +10162,18 @@ class MillesimeCard extends HTMLElement {
       // vraie cave, les bouteilles pointant vers soi. Le reste de la boucle ne
       // change pas : seules les coordonnées sont fournies autrement.
       const xPack = (() => {
-        if (layout !== "x_rack") return null;
+        if (!mmIsCube(layout)) return null;
         const xg = this._rackGeom(rack);
         const R = xg.radius;                      // rayon commun, repère 0–100
-        const pts = [];
-        [0, 1, 2, 3].forEach((t) => {
-          mmXPack(t, xg.rows).forEach((pt) => pts.push(pt));
-        });
+        const pts = xg.cube.pts;
         // Côté du cube : c'est le pavage qui le fixe, pas l'inverse. Un cercle
         // de rayon R dans le repère 0–100 doit mesurer, une fois dans la scène,
         // le rayon réel d'une bouteille — sinon elles se chevauchent ou flottent.
         const XR_WORLD = SPACING / 2;             // même jeu que sur une clayette
-        return { pts, size: (XR_WORLD * 100) / R };
+        return { pts, size: (XR_WORLD * 100) / R, losange: xg.variant === "diamond" };
       })();
       const orient = rack.orientation === "neck" ? 0 : 1;     // punt(piqûre)=1→retourné→piqûre devant ; neck(goulot)=0→défaut→goulot devant
       const tilt   = layout === "semi_lying";
-      const TILT_A = 0.56;                                      // ~32° (semi-couché)
       const halfW = xPack ? xPack.size / 2 : (cols * SPACING) / 2;
       const yTop = yCursor;
       let occ = 0;
@@ -9881,7 +10184,7 @@ class MillesimeCard extends HTMLElement {
       // Un cube en X n'a ni montants, ni toit, ni pieds, ni croisillons de
       // casier : il a quatre parois et une croix. On neutralise donc les
       // éléments de cadre, qui sinon se superposent au cube.
-      const st = (rack.layout === "x_rack")
+      const st = mmIsCube(rack.layout)
         ? { ...st0, posts: false, cross: false, panels: false, roof: false, feet: false }
         : st0;
       const isIron = st.iron;                      // fer forgé : pas de bois du tout
@@ -9889,12 +10192,15 @@ class MillesimeCard extends HTMLElement {
       const plaqueEdge = new THREE.MeshStandardMaterial({ color: st.accent, roughness: 0.5, metalness: 0.2 });
 
       for (let r = 0; r < shelves; r++) {
-        // Étagère physique + niveau dans la pile (niveau 0 = haut de pile)
+        // Étagère physique + niveau dans la pile (h = 0 : sur la clayette, v7.6.2)
         // Ordre des emplacements : le rang varie en premier, puis le niveau,
         // puis l'étagère — même décomposition que _slotPos côté carte.
         const rank = r % depth;
         const rest = Math.floor(r / depth);
-        const psh = Math.floor(rest / levels), lv = rest % levels;
+        const psh = Math.floor(rest / levels);
+        // v7.6.2 — h : hauteur dans la pile (0 = sur la clayette) ; lv : rang
+        // compté depuis le haut de la pile, qui sert à placer la couche.
+        const h = this._lvlUp(rest % levels, levels), lv = levels - 1 - h;
         // Le pavage donne l'AXE de la bouteille ; shelfY est sa ligne de repos,
         // c'est-à-dire un rayon plus bas. Sans ce décalage, le rang du haut
         // sort du cube par le toit.
@@ -9905,10 +10211,10 @@ class MillesimeCard extends HTMLElement {
         // de devant de la couche de base, sinon on empilerait deux planches.
         // Un casier en X n'a aucune planche : ses bouteilles reposent dans les
         // triangles, pas sur des clayettes.
-        const isBase = xPack ? false : (lv === levels - 1 && rank === 0);
+        const isBase = xPack ? false : (h === 0 && rank === 0);
         // v7.0.1 : pyramide — une couche sur deux (en partant de la base) est
         // décalée d'un demi-entraxe : les bouteilles reposent dans les creux
-        const stackOff = (layout === "stacked" && ((levels - 1 - lv) % 2) === 1) ? SPACING / 2 : 0;
+        const stackOff = (layout === "stacked" && (h % 2) === 1) ? SPACING / 2 : 0;
 
         // Étagère : planche en bois (dessus affleurant le repos des bouteilles),
         // ou tôle fine sombre pour les caves en fer forgé — une seule planche
@@ -10029,9 +10335,8 @@ class MillesimeCard extends HTMLElement {
           // Ombre de contact : couche de base uniquement (superposition) et
           // hors mode PCF (qui projette déjà ses propres ombres)
           if (!filtered && isBase && !SHADOWS_3D_PCF) {
-            const csh = new THREE.Mesh(contactGeo, contactMat);
-            csh.position.set(x, shelfY + 0.011, stag);
-            scene.add(csh);
+            // Immobiles : rassemblées en une seule pièce après la boucle.
+            contactSpots.push([x, shelfY + 0.011, stag]);
           }
           g.add(body, cap, cork, col, lbl);
           if (corkTop) {
@@ -10054,7 +10359,7 @@ class MillesimeCard extends HTMLElement {
           if (wineInMats[tp]) {
             // Vin visible dans le verre transparent (même profil, légèrement réduit).
             // renderOrder : le vin se dessine avant le verre pour une superposition correcte.
-            const wineIn = new THREE.Mesh(set.body, wineInMats[tp]);
+            const wineIn = new THREE.Mesh(set.bodyIn || set.body, wineInMats[tp]);
             wineIn.scale.set(0.92, 0.92, 0.97);
             // Le scale réduit vers l'origine du mesh : recale l'axe du vin sur celui
             // du verre (axe bouchon/culot à y = rest, abaissé de 8 % par le scale)
@@ -10100,7 +10405,6 @@ class MillesimeCard extends HTMLElement {
             g.rotation.set(0, 0, 0);
             if (puntDown) g.rotation.y = Math.PI;           // amène la piqûre vers l'avant
             g.rotation.x = TILT;                            // bascule l'extrémité avant vers le bas
-            const half = set.half * scL;
             // Distance du centre à l'extrémité BASSE selon l'orientation (la pointe
             // du bouchon est un peu plus longue que la piqûre) → levage exact pour
             // que cette extrémité repose sur la planche sans passer dessous.
@@ -10217,6 +10521,19 @@ class MillesimeCard extends HTMLElement {
           if (SHADOWS_3D_PCF) { diag.castShadow = true; diag.receiveShadow = true; }
           scene.add(diag);
         }
+        // Cube à losange : quatre montants entre les milieux des côtés.
+        // Repère 0–100 (y vers le bas) → scène : centre du montant, et pente
+        // ±45° selon le quart du cube.
+        if (xPack.losange) {
+          for (const [cx, cy, a] of [[25, 25, 1], [75, 25, -1], [75, 75, 1], [25, 75, -1]]) {
+            const bar = new THREE.Mesh(
+              new THREE.BoxGeometry(sz * Math.SQRT2 / 2, 0.11, DZ * 0.92), mat);
+            bar.position.set((cx / 100 - 0.5) * sz, yTop - (cy / 100) * sz, 0);
+            bar.rotation.z = a * Math.PI / 4;
+            if (SHADOWS_3D_PCF) { bar.castShadow = true; bar.receiveShadow = true; }
+            scene.add(bar);
+          }
+        }
       }
       rackAnchors.push({ rack, fi, yTop, yBot, halfW, occ, total });
       // Casier suivant : sous la dernière étagère, avec un écart visuel
@@ -10233,6 +10550,13 @@ class MillesimeCard extends HTMLElement {
       const tiltReserve = nextTilted ? 1.60 : 0;   // v7.1.0 : marge élargie (flûte semi-couchée plus haute)
       yCursor = yBot - SHELF_DY - RACK_GAP - markReserve - tiltReserve;
     });
+
+    // Ombres de contact : une pièce pour toute la scène au lieu d'une par bouteille.
+    if (contactSpots.length) {
+      const merged = mmMergeGeos(THREE, contactSpots.map(([cx, cy, cz]) => contactGeo.clone().translate(cx, cy, cz)));
+      scene.add(new THREE.Mesh(merged, contactMat));
+    }
+    contactGeo.dispose();
 
     // Marqueur de dépôt (drag & drop)
     const dropRing = new THREE.Mesh(new THREE.RingGeometry(0.50, 0.62, 40), goldMat.clone());
@@ -10669,7 +10993,7 @@ class MillesimeCard extends HTMLElement {
         draw();
         this._hass.callService(DOMAIN, "move_slot", {
           wine_id: src.wineId, slot_idx: this._realSlotIdx(src.wineId, src.slotIdx), rack_id: destRackId, slot: destSlot,
-        }).then(() => this._fetchData())
+        }).then(() => this._refreshAfterWrite())
           .catch((err) => {
             this._showToast("error", `Erreur : ${err.message || JSON.stringify(err)}`);
             this._fetchData();
@@ -11146,6 +11470,18 @@ function _drow(label, value) {
 // ── CSS de la carte ────────────────────────────────────────────────────────────
 
 const CARD_CSS = `<style>
+/* v7.6.2 — bandeau « mise à jour à terminer » */
+.mm-ver-banner {
+  display:flex; align-items:center; gap:8px; margin:0 0 8px; padding:8px 10px;
+  border-radius:10px; font-size:0.82em; line-height:1.4;
+  background:rgba(214,150,40,0.12); border:1px solid rgba(214,150,40,0.55); color:var(--cream, #EDE0CC);
+}
+.mm-ver-banner span { flex:1; min-width:0; }
+.mm-ver-btn {
+  flex:none; padding:6px 10px; border-radius:8px; cursor:pointer; font:inherit; font-weight:600;
+  background:rgba(214,150,40,0.25); border:1px solid rgba(214,150,40,0.7); color:inherit;
+}
+.mm-ver-x { flex:none; background:none; border:none; color:inherit; opacity:0.6; cursor:pointer; font-size:1em; padding:4px; }
 :host {
   display: block; position: relative; font-size: var(--fs-base, 13px);
   /* Défaut FLUIDE de la base typographique posé ici (feuille de style) et non plus
@@ -12203,6 +12539,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-cave-btn { background:none; border:1px solid var(--mm-border); border-radius:8px; padding:6px 8px; cursor:pointer; font-size:1em; transition:border-color 0.13s; }
 .mm-cave-btn:hover { border-color:var(--mm-accent); }
 .mm-cave-btn--off { opacity:0.3; cursor:not-allowed; }
+.mm-opt-version { text-align:center; font-size:0.72em; color:var(--mm-muted); margin-top:10px; letter-spacing:0.03em; }
 /* Options › Casiers (v7.6.1) */
 .mm-rk-list { display:flex; flex-direction:column; gap:14px; }
 .mm-rk-cave { display:flex; flex-direction:column; gap:8px; }

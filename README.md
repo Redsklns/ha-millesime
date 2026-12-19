@@ -17,9 +17,10 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Trois vues** au choix : 🍾 Bouteilles 2D, ⠿ Pastilles, 🧊 **Scène 3D** (WebGL/Three.js) — sélecteur dans ⚙️ Options, mémorisé par appareil
 - **Rendu 3D réaliste** : bouteilles modelées par forme (bordelaise, bourguignonne, champenoise avec muselet et bouchon champignon, flûte d'Alsace, ligérienne) — **silhouette choisie sur la fiche ou déduite de la région**, et **dimensions réelles 75 cl par forme** (une flûte d'Alsace 360×⌀60 est réellement plus longue et plus fine qu'une champenoise 310×⌀88, et déborde de la clayette comme en vraie cave) — verre teinté transparent laissant voir la robe du vin, étiquette nominative sur chaque bouteille, ombres de contact douces
 - **Casiers configurables** : meuble complet avec étagères internes, 5 essences de bois (chêne, noyer, merisier, grisé, wengé) ou structure en **fer forgé**, montants, pieds, croisillons et toit optionnels
-- **Dispositions** : côte à côte, tête-bêche, tête-bêche alterné, quinconce, semi-couché, superposition (2 à 4 niveaux **empilés en pyramide**, comme en vraie cave), et **casier en X**
+- **Dispositions** : côte à côte, tête-bêche, tête-bêche alterné, quinconce, semi-couché, superposition (2 à 4 niveaux **empilés en pyramide**, comptés depuis la clayette, comme en vraie cave), **casier en X** et **cube en X à losange**
 - **Rangement en profondeur** : clayette profonde où une bouteille se loge derrière l'autre, tête-bêche — capacité doublée, et chaque emplacement indique son rang
 - **Casier en X** : cube barré d'une croix, quatre compartiments triangulaires, bouteilles vues par le bout et **empilées comme dans le vrai meuble** — 4, 12, 24, 40, 60 ou 84 bouteilles
+- **Cube en X à losange** : le cube en X avec un losange qui relie le milieu des côtés — douze compartiments, 4, 24, 60 ou 112 bouteilles
 - **Ordre des casiers** 🗄️ : ⚙️ Options › Casiers liste les casiers de chaque cave du haut vers le bas — ▲ ▼ pour les ranger, ⚙️ pour les régler
 - **Verrouillage de l'édition** 🔒 : masque les boutons Modifier / Déplacer / Supprimer sur la cave ; mémorisé pour votre compte Home Assistant, sur tous vos appareils
 - **Espacement des clayettes réglable** ↕️ (60–180 %, vue 3D) : slider dans ⚙️ Options → Mode d'affichage, appliqué en direct
@@ -147,6 +148,25 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 ## 📝 Changelog
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
+
+### [7.6.2] — 2026-12
+Les piles posées sur la clayette, un troisième cube, une mise à jour qui se voit — et une cave qui ne se perd plus.
+
+- 🔧 **Le fichier de la cave ne peut plus se perdre** — s'il était illisible au démarrage (coupure de courant pendant une écriture, carte SD fatiguée), Millésime repartait d'une cave vide… et l'enregistrement suivant écrasait le vrai fichier. Désormais chaque enregistrement garde la version précédente (`millesime_data.json.bak`), écrit sur le disque avant de remplacer, et au démarrage un fichier abîmé est mis de côté (`.illisible-<date>`) puis la sauvegarde reprise. Sans sauvegarde valable, l'intégration attend et Home Assistant réessaie, plutôt que de montrer une cave vide
+- 🔧 **Une modification non enregistrée le dit** — disque plein ou en lecture seule : l'erreur était notée dans le journal et l'écran affichait quand même « fait ». L'action échoue maintenant avec un message clair
+- 🔧 **Capteurs de température et d'humidité** — leur association relisait le fichier sur le disque et pouvait effacer une modification faite dans la même seconde. Toutes les lectures se font maintenant en mémoire
+- ⚡ **Photos des bouteilles rangées en fichiers** — elles étaient copiées dans le fichier de la cave et renvoyées à chaque affichage : avec quelques dizaines de photos, plusieurs Mo transitaient à chaque action. Elles sont déplacées une fois pour toutes dans `/config/millesime_photos/`, et le navigateur les garde en cache. Comme pour `/local`, leur adresse ne demande pas de connexion, mais chaque nom est l'empreinte de la photo : impossible à deviner
+- ⚡ **Une action = un rechargement** — la carte rechargeait toute la cave trois fois après chaque modification. Elle attend maintenant le signal du serveur et ne recharge qu'une fois
+- ⚡ **Un relevé de température ne redessine plus la cave** — à chaque nouvelle valeur d'un capteur, toute la carte était reconstruite, 3D comprise (plusieurs secondes sur une tablette). Seules les deux tuiles changent désormais
+- ⚡ **3D plus légère** — environ 30 % d'appels de dessin et 40 % de triangles en moins pour une image identique : bouteilles moins découpées là où cela ne se voit pas, muselets et ombres fusionnés
+- ⚡ **Carte téléchargée compressée** — 719 Ko → 204 Ko, et un écran déjà à jour ne la retélécharge pas
+- 🔒 La clé Gemini n'apparaît plus dans les adresses appelées (elle passe dans un en-tête)
+
+- 🐛 **Superposition : le niveau 1 est celui posé sur la clayette** (signalé par fafane84) — la carte comptait les niveaux d'une pile depuis le haut. En remplissant dans l'ordre, la première bouteille se retrouvait donc en haut de la pile, en l'air au-dessus d'une clayette vide, et le sélecteur affichait le niveau 4 en bas. Tout compte maintenant depuis la clayette : 3D, 2D, pastilles, sélecteur et libellés. À la mise à jour, les emplacements des superpositions sont renumérotés une seule fois : **aucune bouteille ne bouge à l'écran**. Tant que Home Assistant n'a pas redémarré, la carte lit les données à l'ancienne et l'affichage reste juste
+- 🐛 **Sélecteur d'emplacements d'une clayette profonde** — il calculait son libellé à sa façon et ignorait la profondeur : il annonçait une « ét. 2 » sur un casier qui n'en a qu'une. Il reprend désormais le libellé de la carte (« niv. 4 · rang arrière · n°1 ») et se dessine comme le casier : le haut de la pile en haut, le rang du fond au-dessus de celui de devant
+- 🐛 **Cube en X en 3D : bouteilles entassées** — un cube créé depuis l'éditeur garde les 8 colonnes du formulaire, et la 3D s'en servait : toutes les bouteilles s'empilaient sur quelques points. Un cube n'a pas de colonnes ; la 3D ne lit plus ce champ
+- ✨ **Cube en X à losange** (demandé par gerardsamara) — le cube en X auquel quatre montants relient le milieu des côtés : douze compartiments, quatre petits carrés posés en pointe au centre et huit petits triangles contre les parois. Même réseau à 45° et mêmes règles de gravité que le cube en X : chaque bouteille se cale dans le V de son compartiment, jamais en l'air. Tailles : 4, 24, 60 ou 112 bouteilles
+- ✨ **Mise à jour à terminer : la carte le dit** — si l'écran affiche encore l'ancienne carte (cache de l'app), un bandeau propose de recharger ; si Home Assistant n'a pas été redémarré, il le rappelle. La version installée s'affiche aussi en bas des ⚙️ Options
 
 ### [7.6.1] — 2026-12
 Ranger les casiers dans le bon ordre, et un verrou qui tient.

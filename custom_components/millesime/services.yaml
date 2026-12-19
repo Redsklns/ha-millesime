@@ -181,7 +181,7 @@ add_rack:
       description: Nombre d'étagères
       example: 2
     layout:
-      description: "Disposition : side_by_side, alternating, alternating_2d, quinconce, semi_lying ou stacked"
+      description: "Disposition : side_by_side, alternating, alternating_2d, quinconce, semi_lying, stacked, x_rack ou x_diamond"
       example: "side_by_side"
     levels:
       description: "Niveaux de superposition (2 à 4) — uniquement pour la disposition stacked"
@@ -194,6 +194,9 @@ add_rack:
     xrows:
       description: "Casier en X (v7.6.0) : taille du cube, en rangs par compartiment (1 à 6) — soit 4, 12, 24, 40, 60 ou 84 bouteilles"
       example: 3
+    xsize:
+      description: "Cube en X à losange (layout x_diamond, v7.6.2) : bouteilles par côté d'un des quatre petits carrés (1 à 4) — soit 4, 24, 60 ou 112 bouteilles"
+      example: 2
 
 update_rack:
   name: Modifier un casier
@@ -222,6 +225,9 @@ update_rack:
     xrows:
       description: "Casier en X (v7.6.0) : taille du cube, en rangs par compartiment (1 à 6) — soit 4, 12, 24, 40, 60 ou 84 bouteilles"
       example: 3
+    xsize:
+      description: "Cube en X à losange (layout x_diamond, v7.6.2) : bouteilles par côté d'un des quatre petits carrés (1 à 4) — soit 4, 24, 60 ou 112 bouteilles"
+      example: 2
 
 swap_slots:
   name: Permuter deux emplacements

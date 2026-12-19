@@ -15,11 +15,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import csv
+import copy
+import gzip
+import hashlib
 import json
 import logging
 import math
 import os
 import re
+import shutil
 import threading
 import time
 import unicodedata
@@ -30,7 +34,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,7 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "7.6.1"
+VERSION   = "7.6.2"
 _SAVE_LOCK = threading.Lock()
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
@@ -81,7 +85,10 @@ async def _discover_gemini_models(hass: HomeAssistant, api_key: str) -> None:
     try:
         async with session.get(
             "https://generativelanguage.googleapis.com/v1beta/models",
-            params={"key": api_key, "pageSize": "200"},
+            # v7.6.2 : la clé en en-tête, pas dans l'URL — une URL peut finir
+            # dans un journal d'erreur, un en-tête non.
+            params={"pageSize": "200"},
+            headers={"x-goog-api-key": api_key},
             timeout=15,
         ) as resp:
             if resp.status != 200:
@@ -182,6 +189,9 @@ DEFAULT_DATA: dict = {
     # v7.5.0 : coordonnées géocodées par Gemini, partagées par tous les vins
     # qui tombent sur la même clé (un château, une appellation, une région).
     "geo_library": {},
+    # v7.6.2 : niveaux d'une superposition comptés depuis la clayette. Une cave
+    # neuve naît dans la nouvelle convention : rien à renuméroter.
+    "levels_from_bottom": True,
 }
 
 
@@ -290,38 +300,288 @@ def _migrate_racks(data: dict) -> bool:
     return changed
 
 
+def _migrate_levels(data: dict) -> bool:
+    """v7.6.2 — niveaux d'une superposition comptés depuis la clayette.
+
+    Jusqu'en 7.6.1, le premier niveau d'une pile était celui du HAUT : en
+    remplissant dans l'ordre, la première bouteille se retrouvait en haut de la
+    pile, au-dessus d'une clayette vide (signalé par fafane84). Désormais le
+    niveau 1 est celui qui repose sur la clayette.
+
+    Changer la convention sans rien toucher ferait sauter chaque bouteille
+    d'une superposition du haut vers le bas. On renumérote donc une seule fois
+    les emplacements de ces casiers, pour que chacune reste exactement à la
+    place où on la voit. Les autres dispositions ne sont pas concernées (un seul
+    niveau), et un emplacement hors du casier n'est pas touché.
+    """
+    if data.get("levels_from_bottom"):
+        return False
+    # Elle tourne au CHARGEMENT : une erreur ici ferait retomber _load sur une
+    # cave vide, que la sauvegarde suivante écrirait par-dessus la vraie. Une
+    # donnée anormale (colonnes vides, texte…) fait donc seulement sauter le
+    # casier concerné, et toute erreur imprévue laisse les données intactes,
+    # sans drapeau : la migration sera retentée au chargement suivant.
+    try:
+        work = copy.deepcopy(data)
+        racks = {}
+        for c in work.get("cellars", []) or []:
+            for r in c.get("racks", []) or []:
+                if isinstance(r, dict) and r.get("layout") == "stacked":
+                    try:
+                        levels = max(1, min(4, int(r.get("levels", 1) or 1)))
+                        cols = int(r.get("columns", 8) or 8)
+                        shelves = int(r.get("shelves", 2) or 2)
+                        depth = _rack_depth(r)
+                    except (TypeError, ValueError):
+                        continue
+                    if levels >= 2 and cols >= 1 and shelves >= 1:
+                        racks[r.get("id")] = (cols, levels, depth, cols * shelves * levels * depth)
+        moved = 0
+        for w in work.get("wines", []) or []:
+            for s in w.get("slots", []) or []:
+                geo = racks.get(s.get("rack_id")) if isinstance(s, dict) else None
+                if not geo:
+                    continue
+                cols, levels, depth, cap = geo
+                try:
+                    slot = int(s.get("slot", 0))
+                except (TypeError, ValueError):
+                    continue
+                if slot < 0 or slot >= cap:
+                    continue
+                col, vr = slot % cols, slot // cols
+                rank, rest = vr % depth, vr // depth
+                level, shelf = rest % levels, rest // levels
+                new = ((shelf * levels + (levels - 1 - level)) * depth + rank) * cols + col
+                if new != slot:
+                    s["slot"] = new
+                    moved += 1
+    except Exception as exc:  # noqa: BLE001 — jamais au prix du chargement
+        _LOGGER.warning("Millésime — renumérotation des superpositions reportée : %s", exc)
+        return False
+    data.clear()
+    data.update(work)
+    data["levels_from_bottom"] = True
+    _LOGGER.info("Millésime — niveaux de superposition comptés depuis la clayette "
+                 "(%d emplacement(s) renuméroté(s), aucune bouteille déplacée)", moved)
+    return True
+
+
+class MillesimeLoadError(Exception):
+    """Fichier de données présent mais illisible, sans copie de secours valable."""
+
+
+def _read_json(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("le fichier ne contient pas un objet JSON")
+    return data
+
+
 def _load(hass: HomeAssistant) -> dict:
+    """Charge la cave.
+
+    v7.6.2 — Jusqu'ici, toute erreur de lecture renvoyait une cave VIDE, que la
+    sauvegarde suivante écrivait par-dessus la vraie. Désormais :
+      - fichier absent : cave neuve, ou copie de secours (.bak) si elle existe
+        (interruption entre les deux renommages d'une sauvegarde) ;
+      - fichier illisible : on le garde de côté (.illisible-<date>) et on repart
+        de la copie de secours ; sans copie valable, MillesimeLoadError — rien
+        n'est chargé, donc rien ne pourra être écrit par-dessus.
+    """
+    p = _path(hass)
+    bak = p + ".bak"
+    restored = False
+    if os.path.exists(p):
+        try:
+            data = _read_json(p)
+        except Exception as exc:  # noqa: BLE001 — tout échec de lecture se traite ici
+            _LOGGER.error("Millésime — fichier de données illisible (%s) : %s", p, exc)
+            try:
+                shutil.copy2(p, f"{p}.illisible-{datetime.now():%Y%m%d-%H%M%S}")
+            except OSError:
+                pass
+            if not os.path.exists(bak):
+                raise MillesimeLoadError(f"{p} illisible et aucune copie de secours") from exc
+            try:
+                data = _read_json(bak)
+            except Exception as exc2:  # noqa: BLE001
+                raise MillesimeLoadError(f"{p} et sa copie de secours sont illisibles") from exc2
+            restored = True
+            _LOGGER.error("Millésime — cave restaurée depuis la copie de secours %s", bak)
+    elif os.path.exists(bak):
+        try:
+            data = _read_json(bak)
+        except Exception as exc:  # noqa: BLE001
+            raise MillesimeLoadError(f"copie de secours {bak} illisible") from exc
+        restored = True
+        _LOGGER.warning("Millésime — fichier principal absent, reprise de %s", bak)
+    else:
+        return json.loads(json.dumps(DEFAULT_DATA))
+
     try:
-        p = _path(hass)
-        if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            changed = False
-            if "bottles" in data:
-                data = _migrate(data)
-                changed = True
-            if _migrate_cellars(data):
-                changed = True
-            if _migrate_racks(data):
-                changed = True
-            if changed:
-                _save(hass, data)
-            return data
-    except Exception as exc:
-        _LOGGER.error("Millésime — erreur lecture : %s", exc)
-    return json.loads(json.dumps(DEFAULT_DATA))
+        changed = restored
+        if "bottles" in data:
+            data = _migrate(data)
+            changed = True
+        if _migrate_cellars(data):
+            changed = True
+        if _migrate_racks(data):
+            changed = True
+        if _migrate_levels(data):
+            changed = True
+    except Exception as exc:  # noqa: BLE001 — une migration ne doit pas vider la cave
+        raise MillesimeLoadError(f"migration des données impossible : {exc}") from exc
+    if changed:
+        try:
+            _save(hass, data)
+        except Exception as exc:  # noqa: BLE001 — les données restent en mémoire
+            _LOGGER.error("Millésime — données migrées mais pas encore enregistrées : %s", exc)
+    return data
 
 
-def _save(hass: HomeAssistant, data: dict) -> None:
-    try:
-        p = _path(hass)
-        tmp = f"{p}.tmp.{os.getpid()}.{threading.get_ident()}"
-        with _SAVE_LOCK:
+def _dump(data: dict) -> str:
+    """Instantané JSON compact. À faire sur la boucle : les services modifient
+    les données sur la boucle, l'écriture se fait ensuite dans un thread."""
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _save(hass: HomeAssistant, data) -> None:
+    """Écrit la cave (dict, ou texte déjà sérialisé par _dump).
+
+    Écriture atomique : fichier temporaire, fsync, puis la version précédente
+    devient la copie de secours (.bak) et le temporaire prend sa place. Une
+    erreur REMONTE (v7.6.2) : avant, elle n'était que journalisée, et
+    l'utilisateur voyait « ✓ » sur une modification jamais enregistrée.
+    """
+    text = data if isinstance(data, str) else _dump(data)
+    p = _path(hass)
+    tmp = f"{p}.tmp.{os.getpid()}.{threading.get_ident()}"
+    with _SAVE_LOCK:
+        try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.exists(p):
+                os.replace(p, p + ".bak")
             os.replace(tmp, p)
-    except Exception as exc:
-        _LOGGER.error("Millésime — erreur sauvegarde : %s", exc)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+
+
+def _save_quiet(hass: HomeAssistant, text: str) -> None:
+    """Sauvegarde d'arrière-plan (compteur IA) : un échec est journalisé."""
+    try:
+        _save(hass, text)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.error("Millésime — sauvegarde impossible : %s", exc)
+
+
+# ── Photos des bouteilles (v7.6.2) ────────────────────────────────────────────
+# Jusqu'ici, chaque photo était stockée en base64 DANS le fichier de données :
+# 40 à 60 Ko par bouteille, recopiés dans le journal de dégustation, renvoyés à
+# chaque écran à chaque rafraîchissement et réécrits à chaque modification.
+# Elles deviennent des fichiers, nommés par leur empreinte (une photo identique
+# n'est stockée qu'une fois, et son adresse ne change jamais : cache illimité).
+PHOTO_DIR = "millesime_photos"
+PHOTO_URL = "/millesime/photo"
+_PHOTO_NAME = re.compile(r"^[0-9a-f]{32}\.(jpg|png|webp)$")
+_PHOTO_DATAURL = re.compile(r"^data:image/(jpeg|jpg|png|webp);base64,", re.I)
+PHOTO_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _photo_dir(hass: HomeAssistant) -> str:
+    return hass.config.path(PHOTO_DIR)
+
+
+def _ensure_dir(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+
+
+def _store_photo(hass: HomeAssistant, data_url: str) -> str | None:
+    """Écrit une photo data:image/...;base64 en fichier, renvoie son adresse.
+    None si la donnée est invalide ou trop lourde : l'appelant la garde telle quelle."""
+    m = _PHOTO_DATAURL.match(data_url or "")
+    if not m:
+        return None
+    try:
+        raw = base64.b64decode(data_url[m.end():], validate=False)
+    except (ValueError, TypeError):
+        return None
+    if not raw or len(raw) > PHOTO_MAX_BYTES:
+        return None
+    ext = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp"}[m.group(1).lower()]
+    name = f"{hashlib.sha256(raw).hexdigest()[:32]}.{ext}"
+    folder = _photo_dir(hass)
+    path = os.path.join(folder, name)
+    if not os.path.exists(path):
+        os.makedirs(folder, exist_ok=True)
+        tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, path)
+    return f"{PHOTO_URL}/{name}"
+
+
+def _photo_holders(data: dict):
+    """Toutes les fiches qui portent une photo : vins, dégustations, sorties."""
+    for key in ("wines", "tasting_log", "exit_log"):
+        for item in data.get(key) or []:
+            if isinstance(item, dict):
+                yield item
+
+
+def _pending_photos(data: dict) -> list[tuple[dict, str]]:
+    """(fiche, data URL) encore en base64. Rapide : à faire sur la boucle."""
+    out = []
+    for item in _photo_holders(data):
+        v = item.get("image_url")
+        if isinstance(v, str) and v.startswith("data:"):
+            out.append((item, v))
+    return out
+
+
+def _store_photos(hass: HomeAssistant, urls: list[str]) -> dict[str, str]:
+    """Écrit un lot de photos (dans un thread). Renvoie data URL → adresse."""
+    done: dict[str, str] = {}
+    for u in urls:
+        if u in done:
+            continue
+        try:
+            path = _store_photo(hass, u)
+        except OSError as exc:
+            _LOGGER.warning("Millésime — photo non externalisée : %s", exc)
+            path = None
+        if path:
+            done[u] = path
+    return done
+
+
+def _clean_photos(hass: HomeAssistant, data: dict) -> int:
+    """Supprime les fichiers photo qui ne sont plus référencés (au démarrage)."""
+    folder = _photo_dir(hass)
+    if not os.path.isdir(folder):
+        return 0
+    used = set()
+    for item in _photo_holders(data):
+        v = item.get("image_url")
+        if isinstance(v, str) and v.startswith(PHOTO_URL + "/"):
+            used.add(v.rsplit("/", 1)[-1])
+    n = 0
+    for name in os.listdir(folder):
+        if _PHOTO_NAME.match(name) and name not in used:
+            try:
+                os.remove(os.path.join(folder, name))
+                n += 1
+            except OSError:
+                pass
+    return n
 
 
 def _uid() -> str:
@@ -420,6 +680,23 @@ def _rack_xrows(rk: dict) -> int:
     return X_ROWS_MAX
 
 
+X_SIZE_MIN, X_SIZE_MAX = 1, 4
+
+
+def _rack_xsize(rk: dict) -> int:
+    """Taille d'un cube en X à losange (v7.6.2) : bouteilles par côté d'un des
+    quatre petits carrés du centre. Absente ou illisible : 2, le cube de 24."""
+    try:
+        return max(X_SIZE_MIN, min(X_SIZE_MAX, int(rk.get("xsize", 2))))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _diamond_total(k: int) -> int:
+    """Cube à losange : 4 carrés de k × k, 8 triangles de k−1 rangs."""
+    return 4 * k * k + 8 * _x_per(k - 1)
+
+
 def _rack_capacity(rk: dict) -> int:
     """Capacité d'un casier.
 
@@ -428,6 +705,8 @@ def _rack_capacity(rk: dict) -> int:
     """
     if rk.get("layout") == "x_rack":
         return 4 * _x_per(_rack_xrows(rk))
+    if rk.get("layout") == "x_diamond":
+        return _diamond_total(_rack_xsize(rk))
     levels = max(1, min(4, int(rk.get("levels", 1) or 1)))
     return rk.get("columns", 8) * rk.get("shelves", 2) * levels * _rack_depth(rk)
 
@@ -810,8 +1089,9 @@ def _bump_ai_usage(hass: HomeAssistant, api_data: dict | None) -> dict:
                 au["output"] += call_usage["output"]
                 au["calls"]  += 1
                 day = dict(au)
-                # Persistance silencieuse (async_add_executor_job planifie déjà la Future)
-                hass.async_add_executor_job(_save, hass, d)
+                # Persistance silencieuse : instantané pris ici, sur la boucle,
+                # puis écriture dans un thread (un échec est journalisé).
+                hass.async_add_executor_job(_save_quiet, hass, _dump(d))
                 break
     except Exception as exc:  # le compteur ne doit jamais casser un appel IA
         _LOGGER.debug("Millésime — compteur tokens: %s", exc)
@@ -867,9 +1147,8 @@ async def _gemini_call(
             try:
                 async with session.post(
                     f"{GEMINI_BASE_URL}{model}:generateContent",
-                    params={"key": api_key},
                     json=body,
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                     timeout=req_timeout,
                 ) as resp:
                     status = resp.status
@@ -1730,13 +2009,38 @@ async def _async_register_card(hass: HomeAssistant) -> None:
             from homeassistant.components.http import HomeAssistantView
             from aiohttp import web
 
+            # v7.6.2 — carte et contours servis COMPRESSÉS (gzip) : 719 → ~205 Ko
+            # pour la carte, 565 → ~130 Ko pour les contours. Lus et compressés
+            # une seule fois, dans un thread ; le contenu servi reste donc celui
+            # de la version qui tourne, même si HACS remplace les fichiers avant
+            # le redémarrage. ETag : un écran à jour reçoit un simple 304.
+            _cache: dict[str, dict] = {}
+
+            def _pack(path: str) -> dict:
+                with open(path, "rb") as f:
+                    raw = f.read()
+                return {"raw": raw, "gz": gzip.compress(raw, 9),
+                        "etag": '"' + hashlib.sha1(raw).hexdigest()[:20] + '"'}
+
+            async def _serve(request, path: str, ctype: str, cache_ctl: str):
+                if path not in _cache:
+                    _cache[path] = await hass.async_add_executor_job(_pack, path)
+                c = _cache[path]
+                hdr = {"Cache-Control": cache_ctl, "ETag": c["etag"], "Vary": "Accept-Encoding"}
+                if request.headers.get("If-None-Match") == c["etag"]:
+                    return web.Response(status=304, headers=hdr)
+                if "gzip" in (request.headers.get("Accept-Encoding") or "").lower():
+                    hdr["Content-Encoding"] = "gzip"
+                    return web.Response(body=c["gz"], content_type=ctype, charset="utf-8", headers=hdr)
+                return web.Response(body=c["raw"], content_type=ctype, charset="utf-8", headers=hdr)
+
             class _MillesimeCardView(HomeAssistantView):
                 url = _CARD_URL_PATH
                 name = "millesime:card"
                 requires_auth = False
 
                 async def get(self, request):
-                    return web.FileResponse(card_path, headers={"Cache-Control": "no-cache"})
+                    return await _serve(request, card_path, "application/javascript", "no-cache")
 
             class _MillesimeGeoView(HomeAssistantView):
                 url = _GEO_URL_PATH
@@ -1748,12 +2052,30 @@ async def _async_register_card(hass: HomeAssistant) -> None:
                         return web.Response(status=404, text="millesime-geo.json absent")
                     # Contours figés pour une version donnée : un cache long est
                     # justifié, l'URL porte déjà le numéro de version.
+                    return await _serve(request, geo_path, "application/json",
+                                        "public, max-age=31536000")
+
+            class _MillesimePhotoView(HomeAssistantView):
+                """Photos des bouteilles (v7.6.2). Comme /local : sans
+                authentification (une balise <img> ne transmet pas le jeton),
+                mais chaque nom est l'empreinte de la photo — impossible à deviner."""
+                url = PHOTO_URL + "/{name}"
+                name = "millesime:photo"
+                requires_auth = False
+
+                async def get(self, request, name):
+                    if not _PHOTO_NAME.match(name or ""):
+                        return web.Response(status=404)
+                    path = os.path.join(_photo_dir(hass), name)
+                    if not await hass.async_add_executor_job(os.path.isfile, path):
+                        return web.Response(status=404)
+                    # Le nom EST le contenu : il ne changera jamais.
                     return web.FileResponse(
-                        geo_path, headers={"Cache-Control": "public, max-age=31536000"}
-                    )
+                        path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
             hass.http.register_view(_MillesimeCardView())
             hass.http.register_view(_MillesimeGeoView())
+            hass.http.register_view(_MillesimePhotoView())
             ok = True
             _LOGGER.warning("Millésime : carte servie via vue HTTP sur %s", _CARD_URL_PATH)
         except Exception as exc:
@@ -1761,8 +2083,10 @@ async def _async_register_card(hass: HomeAssistant) -> None:
             # 1b. Repli : chemins statiques (API récente)
             try:
                 from homeassistant.components.http import StaticPathConfig
+                await hass.async_add_executor_job(_ensure_dir, _photo_dir(hass))
                 await hass.http.async_register_static_paths(
-                    [StaticPathConfig(_CARD_URL_PATH, card_path, False)]
+                    [StaticPathConfig(_CARD_URL_PATH, card_path, False),
+                     StaticPathConfig(PHOTO_URL, _photo_dir(hass), True)]
                     + ([StaticPathConfig(_GEO_URL_PATH, geo_path, True)] if geo_exists else [])
                 )
                 ok = True
@@ -1804,7 +2128,33 @@ async def _async_register_card(hass: HomeAssistant) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Initialise Millésime."""
     hass.data.setdefault(DOMAIN, {})
-    data = await hass.async_add_executor_job(_load, hass)
+    try:
+        data = await hass.async_add_executor_job(_load, hass)
+    except MillesimeLoadError as exc:
+        # Rien n'est chargé, donc rien ne sera écrit : le fichier reste tel
+        # quel, Home Assistant retentera le démarrage de l'intégration.
+        raise ConfigEntryNotReady(f"Millésime : données illisibles ({exc})") from exc
+
+    # Photos encore en base64 (versions ≤ 7.6.1) : en fichiers, une fois.
+    pending = _pending_photos(data)
+    if pending:
+        done = await hass.async_add_executor_job(_store_photos, hass, [u for _, u in pending])
+        for item, u in pending:
+            if u in done:
+                item["image_url"] = done[u]
+        if done:
+            try:
+                await hass.async_add_executor_job(_save, hass, _dump(data))
+                _LOGGER.info("Millésime — %d photo(s) sorties du fichier de données", len(done))
+            except Exception as exc:  # noqa: BLE001 — elles restent valables en mémoire
+                _LOGGER.error("Millésime — photos externalisées mais cave non enregistrée : %s", exc)
+    else:
+        try:
+            removed = await hass.async_add_executor_job(_clean_photos, hass, data)
+            if removed:
+                _LOGGER.info("Millésime — %d photo(s) orpheline(s) supprimée(s)", removed)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Millésime — nettoyage des photos : %s", exc)
 
     gemini_key = (
         entry.options.get("gemini_api_key")
@@ -1838,11 +2188,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     @websocket_api.websocket_command({vol.Required("type"): "millesime/get_data"})
     @websocket_api.async_response
     async def ws_get_data(hass: HomeAssistant, connection, msg: dict) -> None:
-        result = await hass.async_add_executor_job(_load, hass)
+        # v7.6.2 — les données vivantes, pas une relecture du disque à chaque
+        # rafraîchissement d'écran. Lecture seule : rien n'est modifié ici.
+        result = _get()
         # Copie superficielle : alias « cellar » (1re cave) pour une carte en cache
         # d'une version antérieure — jamais persisté dans le fichier de données.
         payload = dict(result)
         payload["cellar"] = _cellar(result)
+        # v7.6.2 : la carte compare cette version à la sienne. Un écart veut
+        # dire une carte restée en cache (à recharger) ou un Home Assistant pas
+        # encore redémarré après la mise à jour.
+        payload["version"] = VERSION
         connection.send_result(msg["id"], payload)
 
     websocket_api.async_register_command(hass, ws_get_data)
@@ -1883,18 +2239,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     })
     @websocket_api.async_response
     async def ws_set_sensors(hass: HomeAssistant, connection, msg: dict) -> None:
-        data = await hass.async_add_executor_job(_load, hass)
+        # v7.6.2 — en mémoire, comme les services. Relire le disque ici
+        # remplaçait les données vivantes par celles du fichier : un chargement
+        # raté à ce moment-là effaçait toute la cave.
+        data = _get()
         cellar = _cellar(data, msg.get("cellar_id"))
         if "temp_entity" in msg:
             cellar["temp_entity"] = msg["temp_entity"] or ""
         if "humid_entity" in msg:
             cellar["humid_entity"] = msg["humid_entity"] or ""
-        # Rafraîchir le cache en mémoire AVANT d'écrire : sans cela, le prochain
-        # service passant par _get() repartirait d'un état antérieur au choix des
-        # capteurs et l'écraserait à sa propre sauvegarde.
-        hass.data[DOMAIN][entry.entry_id]["data"] = data
-        await hass.async_add_executor_job(_save, hass, data)
-        hass.bus.async_fire(f"{DOMAIN}_updated", {})
+        try:
+            await _persist(data)
+        except HomeAssistantError as exc:
+            connection.send_error(msg["id"], "save_failed", str(exc))
+            return
         connection.send_result(msg["id"], {"ok": True})
 
     websocket_api.async_register_command(hass, ws_set_sensors)
@@ -1906,7 +2264,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     })
     @websocket_api.async_response
     async def ws_sensor_states(hass: HomeAssistant, connection, msg: dict) -> None:
-        data = await hass.async_add_executor_job(_load, hass)
+        data = _get()
         cellar = _cellar(data, msg.get("cellar_id"))
         out = {}
         for key, ent in (("temperature", cellar.get("temp_entity")), ("humidity", cellar.get("humid_entity"))):
@@ -2023,7 +2381,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not gkey:
             connection.send_result(msg["id"], {"results": [], "error": ERR_INVALID_KEY})
             return
-        d = await hass.async_add_executor_job(_load, hass)
+        d = copy.deepcopy(_get())
         wines = d.get("wines", [])
         results, err = await _gemini_pair_food(hass, msg["dish"], wines, gkey)
         connection.send_result(msg["id"], {"results": results, "error": err})
@@ -2060,7 +2418,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not gkey:
             connection.send_result(msg["id"], {"error": "no_key"})
             return
-        d = await hass.async_add_executor_job(_load, hass)
+        d = copy.deepcopy(_get())
         wines = _wines_of_cellar(d, msg.get("cellar_id"))
         menu = {"starter": (msg.get("starter") or "").strip(),
                 "main":    (msg.get("main") or "").strip(),
@@ -2087,7 +2445,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not gkey:
             connection.send_result(msg["id"], {"error": "no_key"})
             return
-        d = await hass.async_add_executor_job(_load, hass)
+        d = copy.deepcopy(_get())
         wines = _wines_of_cellar(d, msg.get("cellar_id"))
         if not wines:
             connection.send_result(msg["id"], {"error": "empty_cellar"})
@@ -2117,7 +2475,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not country:
             connection.send_result(msg["id"], {"error": "empty_query"})
             return
-        d = await hass.async_add_executor_job(_load, hass)
+        d = copy.deepcopy(_get())
         wines = [
             w for w in _wines_of_cellar(d, msg.get("cellar_id"))
             if _normalize(w.get("country", "")) == _normalize(country)
@@ -2144,7 +2502,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if len(wine_text) < 3:
             connection.send_result(msg["id"], {"error": "empty_query"})
             return
-        d = await hass.async_add_executor_job(_load, hass)
+        d = copy.deepcopy(_get())
         wines = _wines_of_cellar(d, msg.get("cellar_id"))
         result, usage, err = await _gemini_opportunity(hass, gkey, wine_text, wines)
         connection.send_result(msg["id"],
@@ -2169,7 +2527,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not wants and not wants_s:
             connection.send_result(msg["id"], {"error": "empty_query"})
             return
-        d = await hass.async_add_executor_job(_load, hass)
+        d = copy.deepcopy(_get())
         wines = _wines_of_cellar(d, msg.get("cellar_id"))
         if not wines:
             connection.send_result(msg["id"], {"error": "empty_cellar"})
@@ -2182,7 +2540,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     @websocket_api.websocket_command({vol.Required("type"): "millesime/ai_usage"})
     @websocket_api.async_response
     async def ws_ai_usage(hass: HomeAssistant, connection, msg: dict) -> None:
-        d = await hass.async_add_executor_job(_load, hass)
+        d = copy.deepcopy(_get())
         today = datetime.now().strftime("%Y-%m-%d")
         au = d.get("ai_usage", {})
         if au.get("date") != today:
@@ -2243,7 +2601,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _persist(d: dict) -> None:
         hass.data[DOMAIN][entry.entry_id]["data"] = d
-        await hass.async_add_executor_job(_save, hass, d)
+        # v7.6.2 — une photo arrive de la carte en base64 : elle devient un
+        # fichier ici, quel que soit le service qui l'a posée (ajout, modif,
+        # dégustation…). Écriture dans un thread, réécriture sur la boucle.
+        pending = _pending_photos(d)
+        if pending:
+            done = await hass.async_add_executor_job(_store_photos, hass, [u for _, u in pending])
+            for item, u in pending:
+                if done.get(u) and item.get("image_url") == u:
+                    item["image_url"] = done[u]
+        # Instantané pris sur la boucle : aucun autre service ne peut modifier
+        # les données pendant que le thread les écrit.
+        text = _dump(d)
+        try:
+            await hass.async_add_executor_job(_save, hass, text)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.error("Millésime — sauvegarde impossible : %s", exc)
+            hass.bus.async_fire(f"{DOMAIN}_updated", {})
+            raise HomeAssistantError(
+                f"Modification faite mais NON enregistrée sur le disque : {exc}") from exc
         hass.bus.async_fire(f"{DOMAIN}_updated", {})
 
     # Apparence du casier (rendu par la carte) : seules les clés connues sont
@@ -2257,6 +2633,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     def _call_xrows(call: ServiceCall) -> int:
         """Taille du cube : 1 à 6 rangs par compartiment."""
         return _rack_xrows({"xrows": call.data.get("xrows")})
+
+    def _call_xsize(call: ServiceCall) -> int:
+        """Taille du cube à losange : 1 à 4 bouteilles par côté de carré."""
+        return _rack_xsize({"xsize": call.data.get("xsize", 2)})
 
     def _call_depth(call: ServiceCall) -> int:
         """Profondeur demandée : 1 ou 2. Au-delà, une clayette ne tient plus."""
@@ -2291,6 +2671,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         }
         if layout == "x_rack":
             rack["xrows"] = _call_xrows(call)
+        if layout == "x_diamond":
+            rack["xsize"] = _call_xsize(call)
         rack["slots"] = _rack_capacity(rack)
         style = _rack_style(call)
         if style:
@@ -2335,6 +2717,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 else:
                     f.pop("xrows", None)
                     f.pop("xcaps", None)
+            if "xsize" in call.data or f.get("layout") == "x_diamond":
+                if f.get("layout") == "x_diamond":
+                    f["xsize"] = _call_xsize(call) if "xsize" in call.data else _rack_xsize(f)
+                else:
+                    f.pop("xsize", None)
             if "style" in call.data:
                 style = _rack_style(call)
                 if style:
