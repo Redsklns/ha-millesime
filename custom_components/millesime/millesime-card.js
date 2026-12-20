@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.6.3";
+const MILLESIME_CARD_VERSION = "7.6.4";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -5428,6 +5428,8 @@ class MillesimeCard extends HTMLElement {
                   </div>
                   ${meta.length ? `<div class="vlist-wine-meta">${meta.join("")}</div>` : ""}
                   ${cols}
+                  ${typeof w.notes === "string" && w.notes.trim()
+                    ? `<div class="vlist-wine-notes" title="Notes personnelles">📝 ${esc(w.notes.trim())}</div>` : ""}
                 </div>`;
               }).join("")}`;
             }).join("")}`;
@@ -5468,7 +5470,8 @@ class MillesimeCard extends HTMLElement {
         const byId = Object.fromEntries(wines.map(w => [w.id, w]));
         box.querySelectorAll(".vlist-wine[data-wine]").forEach((row) => {
           const w = byId[row.dataset.wine];
-          const hay = norm([w?.name, w?.region, w?.appellation, w?.producer, w?.vintage].join(" "));
+          // v7.6.4 : la recherche trouve aussi un mot des notes personnelles (« cadeau de Paul »…)
+          const hay = norm([w?.name, w?.region, w?.appellation, w?.producer, w?.vintage, w?.notes].join(" "));
           row.style.display = (!q || hay.includes(q)) ? "" : "none";
         });
         // Masquer les en-têtes région/couleur devenus vides
@@ -5636,6 +5639,16 @@ class MillesimeCard extends HTMLElement {
         }
         .mm-bottle-panel.pinned { border-color:#7B1D2E; }
         .mm-bottle-panel.pinned:active { transform:scale(0.98); }
+        /* v7.6.4 — notes personnelles, seulement si elles existent (demande de Gaet24) */
+        .mm-bottle-panel .bp-notes {
+          margin-top:7px; padding-top:7px; border-top:1px solid #2E2620;
+        }
+        .mm-bottle-panel .bp-notes .bp-l { display:block; font-size:0.72em; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:3px; }
+        .mm-bottle-panel .bp-note-t {
+          font-size:0.8em; line-height:1.4; color:#EDE0CC; font-style:italic;
+          white-space:pre-line; overflow-wrap:anywhere;
+          display:-webkit-box; -webkit-line-clamp:5; -webkit-box-orient:vertical; overflow:hidden;
+        }
         .mm-bottle-panel .bp-tap {
           margin-top:9px; padding-top:8px; border-top:1px dashed #3a302a;
           text-align:center; font-size:0.78em; font-weight:600; color:#E0A85A;
@@ -5660,6 +5673,7 @@ class MillesimeCard extends HTMLElement {
     const evt = wine.event ? (EVENT_LABEL[wine.event]?.emoji + " " + EVENT_LABEL[wine.event]?.l) : "";
     const n = (wine.slots || []).length;
     const row = (lbl, val) => val ? `<div class="bp-row"><span class="bp-l">${lbl}</span><span class="bp-v">${esc(String(val))}</span></div>` : "";
+    const notes = typeof wine.notes === "string" ? wine.notes.trim() : "";
 
     const panel = document.createElement("div");
     panel.className = "mm-bottle-panel";
@@ -5685,6 +5699,7 @@ class MillesimeCard extends HTMLElement {
         return p.type ? row("Provenance", (p.emoji ? p.emoji + " " : "") + p.label + (p.detail ? " — " + p.detail : "")) : "";
       })()}
       ${row("Format", wine.size || "75cl")}
+      ${notes ? `<div class="bp-notes"><span class="bp-l">📝 Notes personnelles</span><div class="bp-note-t">${esc(notes)}</div></div>` : ""}
       <div class="bp-foot">
         <span>${wine.price ? Math.round(wine.price) + " €" : "Prix —"}</span>
         <span>Qté : ${n}</span>
@@ -12353,6 +12368,10 @@ const MODAL_CSS = `
 /* Colonnes alignées : apogée | occasion (grille fixe → alignement vertical) */
 .vlist-wine-cols { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:4px; }
 .vlist-wine-cols .vcol { font-size:0.74em; color:var(--mm-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* v7.6.4 — notes personnelles sous le vin (2 lignes au plus ; tout est dans la fiche) */
+.vlist-wine-notes { margin-top:4px; font-size:0.76em; line-height:1.4; color:var(--mm-text); opacity:0.82;
+  font-style:italic; white-space:pre-line; overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 /* Liste des casiers : en-tête de casier + lignes de vins */
 .rk-head { display:flex; align-items:center; justify-content:space-between; gap:10px;
   padding:11px 2px 7px; margin-top:10px; border-bottom:2px solid var(--mm-accent,#7B1D2E); }

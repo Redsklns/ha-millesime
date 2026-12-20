@@ -149,6 +149,12 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [7.6.4] — 2026-12
+Vos notes, là où vous regardez.
+
+- ✨ **Notes personnelles sur la fiche rapide et dans la liste des bouteilles** (demandé par Gaet24) — le champ « Notes personnelles » (d'où vient la bouteille, pour quelle occasion…) s'affiche maintenant sur l'aperçu qui s'ouvre en touchant une bouteille, et sous le vin dans la liste « bouteilles ». Seulement quand une note existe : les vins sans note ne changent pas. Les retours à la ligne sont gardés ; une note très longue est raccourcie (5 lignes sur la fiche rapide, 2 dans la liste) et reste entière dans la fiche du vin
+- ✨ La recherche de la liste des bouteilles trouve aussi un mot de vos notes (« cadeau », un prénom, un salon…)
+
 ### [7.6.3] — 2026-12
 Des pays qui se reconnaissent, et la cave dans une bouteille.
 
