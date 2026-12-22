@@ -80,6 +80,9 @@ add_bottle:
       description: Accords mets-vins
     event:
       description: "Événement : no_touch, keep, special, drink, table"
+    alcohol:
+      description: "Degré d'alcool en % vol (0 = non renseigné)"
+      example: 13.5
     vivino_rating:
       description: Note /5
     image_url:
@@ -124,6 +127,9 @@ update_bottle:
       description: Accords mets-vins
     event:
       description: Événement
+    alcohol:
+      description: "Degré d'alcool en % vol (0 = non renseigné)"
+      example: 13.5
     vivino_rating:
       description: Note /5
     image_url:
@@ -411,6 +417,9 @@ add_wine:
     grapes:
       description: "Cépages de l'assemblage, séparés par des virgules (v7.1.9)"
       example: "Merlot, Cabernet Sauvignon"
+    alcohol:
+      description: "Degré d'alcool en % vol (0 = non renseigné)"
+      example: 13.5
     price:
       description: Prix en euros
       example: 18.5
@@ -447,6 +456,9 @@ update_wine:
       description: Millésime
     grapes:
       description: "Cépages, séparés par des virgules (v7.1.9)"
+    alcohol:
+      description: "Degré d'alcool en % vol (0 = non renseigné)"
+      example: 13.5
     region:
       description: Région viticole
     country:

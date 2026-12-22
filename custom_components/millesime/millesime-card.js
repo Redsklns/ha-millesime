@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "7.6.4";
+const MILLESIME_CARD_VERSION = "8.0.0";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -1425,8 +1425,126 @@ const BOTTLE_SHAPES = {};
 for (const kind of Object.keys(BOTTLE_PROFILES)) BOTTLE_SHAPES[kind] = _shape2d(kind);
 
 // Formats les plus courants : [valeur stockée, libellé affiché]
+// ── Recherche dans la cave ────────────────────────────────────────────────────
+// Un seul moteur pour la fenêtre 🔍, la liste des bouteilles et celle des casiers.
+// Chaque mot tapé doit être trouvé quelque part dans la fiche, dans n'importe quel
+// ordre ; accents, majuscules, tirets et pluriels ne comptent pas.
+const _snorm = (v) => String(v ?? "").toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae")
+  .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/(\d),(\d)/g, "$1.$2");
+const _swords = (v) => _snorm(v).match(/\d+(?:\.\d+)?|[a-z]+/g) || [];
+const SEARCH_STOP = new Set(["de","du","des","d","la","le","les","l","un","une","et","en","au","aux","a","vin","vins","bouteille","bouteilles","cl","vol","s"]);
+const SEARCH_ALIAS = { st: "saint", ste: "sainte", chateaux: "chateau", dom: "domaine" };
+// Mots de couleur : ils visent la couleur du vin, pas « fruits rouges » dans les arômes
+const SEARCH_COLOR = { rouge: "red", blanc: "white", blanche: "white", rose: "rose",
+  effervescent: "sparkling", bulle: "sparkling", petillant: "sparkling", mousseux: "sparkling",
+  liquoreux: "dessert", moelleux: "dessert", doux: "dessert" };
+const SEARCH_SIZE_NAMES = { "37.5cl": "demi fillette", "150cl": "magnum", "300cl": "jeroboam", "450cl": "rehoboam", "600cl": "mathusalem" };
+
+// Fiche → champs cherchables : [clé, libellé affiché, poids, texte, mots]
+function searchFields(w, places) {
+  const sizes = [...new Set([w.size || "75cl", ...(w.slots || []).map(s => s.size).filter(Boolean)])];
+  return [
+    ["name",      "Nom",           10, w.name],
+    ["vintage",   "Millésime",      8, w.vintage],
+    ["producer",  "Producteur",     7, w.producer],
+    ["appellation","Appellation",   7, w.appellation],
+    ["region",    "Région",         6, w.region],
+    ["country",   "Pays",           6, w.country],
+    ["grapes",    "Cépages",        6, Array.isArray(w.grapes) ? w.grapes.join(", ") : w.grapes],
+    ["place",     "Emplacement",    5, places],
+    ["size",      "Format",         5, sizes.map(z => `${z} ${SEARCH_SIZE_NAMES[z] || ""}`).join(" ")],
+    ["alcohol",   "Degré",          4, w.alcohol > 0 ? String(w.alcohol) : ""],
+    ["event",     "Occasion",       4, (EVENT_TYPES.find(e => e.v && e.v === w.event) || {}).l],
+    ["gift",      "Provenance",     4, [w.gifted_by, w.provenance].filter(Boolean).join(" ")],
+    ["notes",     "Notes perso",    4, typeof w.notes === "string" ? w.notes : ""],
+    ["food",      "Accords",        3, w.food_pairing],
+    ["tasting",   "Dégustation",    2, [w.tasting_notes, String(w.aroma_profile || "").replace(/:\d+/g, " ")].join(" ")],
+  ].filter(f => f[3]).map(f => [...f, _swords(f[3])]);
+}
+
+function searchTokens(q) {
+  const raw = _swords(q);
+  const kept = raw.filter(t => !SEARCH_STOP.has(t));
+  return (kept.length ? kept : raw).map(t => SEARCH_ALIAS[t] || t);
+}
+const _ssing = (t) => (t.length > 3 && /[sx]$/.test(t)) ? t.slice(0, -1) : t;
+
+// Un mot tapé contre une fiche → { score, key, label } ou null
+function searchToken(w, fields, tok, fuzzy, plain) {
+  const isNum = /^\d/.test(tok), one = _ssing(tok);
+  const color = plain ? null : (SEARCH_COLOR[tok] || SEARCH_COLOR[one]);
+  if (color && w.type === color) return { score: 11, key: "type", label: "Couleur" };
+  let best = null;
+  for (const [key, label, weight, , words] of fields) {
+    if (isNum && tok.length === 4 && key === "place") continue;       // une année vise le millésime, pas « Étage 7 - 2020 »
+    if (color && key !== "name" && key !== "producer") continue;   // « rouge » ≠ « fruits rouges »
+    for (const wd of words) {
+      let m = 0;
+      if (isNum) {
+        // Chiffres : mot entier, sauf le millésime et le degré qu'on complète en tapant
+        if (wd === tok) m = 1;
+        else if ((key === "vintage" || key === "alcohol") && tok.length >= 2 && wd.startsWith(tok)) m = 0.8;
+      } else if (wd === tok || _ssing(wd) === one) m = 1;
+      else if (one.length >= 2 && wd.startsWith(one)) m = 0.8;
+      else if (fuzzy && one.length >= 5 && !/^\d/.test(wd) && _snear(one, wd)) m = 0.4;
+      if (m && (!best || m * weight > best.score)) best = { score: m * weight, key, label };
+    }
+  }
+  return best;
+}
+// Une seule faute de frappe (lettre en trop, manquante, changée ou inversée),
+// comparée au début du mot pour marcher pendant la saisie
+function _snear(a, b) {
+  const ok = (x, y) => {
+    if (x === y) return true;
+    let i = 0; while (i < x.length && i < y.length && x[i] === y[i]) i++;
+    if (x.slice(i + 1) === y.slice(i + 1) || x.slice(i + 1) === y.slice(i) || x.slice(i) === y.slice(i + 1)) return true;
+    return x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2) === y.slice(i + 2);
+  };
+  return a[0] === b[0] && [a.length - 1, a.length, a.length + 1].some(n => n <= b.length && ok(a, b.slice(0, n)));
+}
+
+// Recherche complète → { tokens, hits:[{wine, score, why}], fuzzy }
+function searchWines(wines, q, placeOf) {
+  const tokens = searchTokens(q);
+  if (!tokens.length) return { tokens, hits: [], fuzzy: false };
+  const prepared = wines.map(w => [w, searchFields(w, placeOf(w))]);
+  // « fruits rouges » : là, c'est bien l'arôme qu'on cherche
+  const plain = tokens.some(t => _ssing(t) === "fruit");
+  const run = (fuzzy) => {
+    const hits = [];
+    for (const [w, fields] of prepared) {
+      let score = 0; const why = [];
+      const all = tokens.every((t) => {
+        const r = searchToken(w, fields, t, fuzzy, plain);
+        if (r) { score += r.score; if (!why.some(x => x.key === r.key)) why.push(r); }
+        return !!r;
+      });
+      if (all) hits.push({ wine: w, score: score + ((w.slots || []).length ? 0.5 : -20), why });
+    }
+    return hits.sort((a, b) => b.score - a.score || String(a.wine.name || "").localeCompare(String(b.wine.name || ""), "fr")
+      || String(a.wine.vintage || "").localeCompare(String(b.wine.vintage || "")));
+  };
+  const exact = run(false);
+  if (exact.length) return { tokens, hits: exact, fuzzy: false };
+  const near = run(true);
+  return { tokens, hits: near, fuzzy: near.length > 0 };
+}
+
+// Texte échappé avec les mots trouvés surlignés
+function searchMark(text, tokens) {
+  return String(text ?? "").split(/([0-9]+(?:[.,][0-9]+)?|[A-Za-zÀ-ÖØ-öø-ÿœŒæÆ]+)/).map((part, i) => {
+    if (!(i % 2)) return esc(part);
+    const n = _snorm(part);
+    const hit = tokens.some(t => /^\d/.test(t) ? (n === t || (n.length === 4 && t.length >= 2 && n.startsWith(t)))
+                                               : (_ssing(n) === _ssing(t) || (_ssing(t).length >= 2 && n.startsWith(_ssing(t)))));
+    return hit ? `<mark>${esc(part)}</mark>` : esc(part);
+  }).join("");
+}
+
 const BOTTLE_SIZES = [
   ["37.5cl", "Demi / Fillette — 37,5 cl"],
+  ["50cl",   "Bouteille 50 cl — 5 dl (Suisse, Jura, Tokaj…)"],
   ["75cl",   "Bouteille — 75 cl"],
   ["150cl",  "Magnum — 150 cl"],
   ["300cl",  "Jéroboam — 300 cl"],
@@ -1688,17 +1806,29 @@ const HDR_ICON_PATHS = {
   "grapes": "M277.28 18.094c2.42 33.67-.094 66.692-8.967 99.187-.552-2.168-1.15-4.308-1.813-6.436-9.355-30.034-29.53-55.765-61.313-75.313-21.642-16.548-60.26-23.695-113.437-8.343 2.25 22.26 45.452 24.822 60.156 26.844C123.012 60.4 91.11 85.214 48.53 90.25c39.324 20.744 92.66 4.396 129.064-11.688-1.873 17.715-13.69 29.033-24.53 59.594 47.832-11.062 70.85-37.418 72.155-62.562 11.173 12.212 18.763 25.81 23.436 40.812 3.505 11.25 5.34 23.392 5.594 36.344 3.873 4.97 6.9 10.635 8.813 16.78 5.315-3.01 11.198-5.134 17.437-6.155 6.107-14.92 12.983-27.09 20.53-36.156 14.88-17.87 30.967-24.548 53.5-20.19l.033-.155c32.603 22.698 24.114 60.97 12.25 89.375 21.587-6.676 33.4-19.928 33.437-42.97 17.947 11.77 25.423 31.093 30.563 52.064 7.22-21.503 5.772-44.784-12.782-64.844l43.345 16.5c-27.924-33.363-54.318-68.923-105.28-68.688-26.457-4.45-49.91 4.967-67.376 24.563 7.41-31.25 9.436-62.938 7.28-94.78h-18.72zM212.53 150.97c-19.002 0-34.218 15.184-34.218 34.186 0 6.81 1.963 13.127 5.344 18.438 3.66-.807 7.452-1.25 11.344-1.25 13.056 0 25.03 4.807 34.28 12.72 10.44-5.836 17.44-17.008 17.44-29.908 0-19.002-15.186-34.187-34.19-34.187zm-58.405 18.686c-19.003 0-34.22 15.185-34.22 34.188 0 15.977 10.75 29.295 25.47 33.125 4.004-10.795 11.44-19.943 20.97-26.126-4.267-7.615-6.72-16.384-6.72-25.688 0-5.082.74-9.997 2.094-14.656-2.44-.544-4.984-.844-7.595-.844zm134.906 11.688c-19.002 0-34.217 15.185-34.217 34.187 0 3.495.51 6.866 1.468 10.032 4.125-1.04 8.44-1.593 12.876-1.593 16.203 0 30.745 7.38 40.47 18.936 8.274-6.225 13.593-16.133 13.593-27.375 0-19-15.186-34.186-34.19-34.186zM195 221.03c-19.003 0-34.22 15.218-34.22 34.22S176 289.47 195 289.47s34.22-15.218 34.22-34.22-15.217-34.22-34.22-34.22zm147.156 7.032c-.594 0-1.195.002-1.78.032-3.13 12.737-10.908 23.675-21.407 30.937 2.01 5.575 3.092 11.566 3.092 17.814 0 4.15-.523 8.182-1.437 12.062 5.863 4.74 13.34 7.563 21.53 7.563 19.004 0 34.22-15.218 34.22-34.22s-15.216-34.188-34.22-34.188zm-73 14.594c-8.17 0-15.644 2.82-21.5 7.53.16 1.673.25 3.352.25 5.064 0 12.203-4.18 23.462-11.187 32.438 4.49 13.63 17.23 23.375 32.436 23.375 19.003 0 34.22-15.217 34.22-34.22 0-19.002-15.217-34.187-34.22-34.187zm-144.25 11.094c-19.003 0-34.187 15.216-34.187 34.22 0 11.956 6.024 22.397 15.218 28.5 4.38-20.14 20.305-36.045 40.437-40.44-2.357-5.47-3.817-11.402-4.188-17.624-5.063-2.95-10.953-4.656-17.28-4.656zm32.72 39.72c-19.004 0-34.22 15.184-34.22 34.186 0 19.003 15.217 34.22 34.22 34.22 19 0 34.186-15.217 34.186-34.22 0-7.704-2.484-14.777-6.718-20.47-10.17-1.946-19.338-6.793-26.563-13.686-.3-.008-.603-.03-.905-.03zM222 300.686c-4.825 2.887-10.135 5.02-15.78 6.25 2.737 6.375 4.28 13.366 4.28 20.72 0 10.833-3.3 20.933-8.938 29.343 6.227 6.618 15.09 10.72 24.97 10.72 19.002 0 34.218-15.218 34.218-34.22 0-1.527-.122-3.028-.313-4.5-16.79-2.815-30.95-13.604-38.437-28.313zm91.03 5.657c-7.686 11.375-19.688 19.607-33.592 22.375 5.016 12.622 17.287 21.467 31.78 21.467 19.003 0 34.22-15.185 34.22-34.187 0-.313-.024-.627-.032-.938-1.075.066-2.16.094-3.25.094-10.745 0-20.76-3.25-29.125-8.812zm-38 48.125c-4.6 10.558-12.534 19.36-22.467 25.03 3.98 14.483 17.154 25 32.968 25 19.004 0 34.19-15.185 34.19-34.188 0-.71-.022-1.425-.064-2.125-2.75.445-5.567.688-8.437.688-13.967 0-26.708-5.495-36.19-14.406zm-86.31 15.936c-5.773 4.222-12.433 7.27-19.626 8.875-.816 2.942-1.28 6.036-1.28 9.25 0 19.004 15.184 34.19 34.186 34.19 19.002 0 34.22-15.186 34.22-34.19 0-1.006-.042-2.015-.126-3-3.103.575-6.3.876-9.563.876-14.775 0-28.19-6.147-37.81-16zm-61.282.625c-2.582 4.822-4.032 10.332-4.032 16.22 0 19.002 15.217 34.188 34.22 34.188.992 0 1.966-.044 2.936-.125-7.16-9.024-11.437-20.424-11.437-32.782 0-2.914.26-5.77.72-8.56-8.234-1.228-15.854-4.355-22.407-8.94zm122.968 38.72c-1.208 2.733-2.647 5.342-4.28 7.813 10.19 8.923 16.945 21.68 17.968 35.968 17.506-.66 31.472-14.26 32.75-31.592-3.65.802-7.43 1.25-11.313 1.25-13.452 0-25.763-5.1-35.124-13.438zm-17.094 21.313c-8.777 6.49-19.612 10.343-31.312 10.343-6.638 0-12.98-1.245-18.844-3.5-3.78 5.503-6 12.167-6 19.406 0 19.003 15.185 34.22 34.188 34.22 19.002 0 34.22-15.217 34.22-34.22 0-10.61-4.755-19.998-12.25-26.25z",
   "wine-glass": "M148.97 22.47l-6.25.093-2.564 6.156c-13.235 37.556-21.28 79-21.28 118.093 0 53.777 14.848 93.17 39.874 118.875 18.945 19.458 43.36 30.696 70.156 35 17.09 48.115 16.085 101.005-2.562 148.687-30.555 5.118-60.254 18.273-86.313 39.5h231.22c-26.066-21.23-55.75-34.384-86.313-39.5-18.667-47.734-19.62-100.686-2.468-148.844 26.58-4.382 50.84-15.552 69.75-34.842 25.184-25.692 40.186-65.08 40.186-118.875 0-39.093-8.045-80.537-21.28-118.094l-2.188-6.25h-219.97zm6.75 18.686h199.843c7.25 21.815 12.64 44.904 15.593 67.72h-231.03c2.953-22.816 8.344-45.905 15.593-67.72zm-17.47 86.406h234.78c.45 6.49.69 12.912.69 19.25 0 50.357-13.716 84.26-34.845 105.813-21.13 21.554-50.295 31.406-83.53 31.406-33.238 0-62.247-9.863-83.22-31.405s-34.563-55.437-34.563-105.813c0-6.338.24-12.76.688-19.25z"
 };
-const HDR_ICON_SETS = {
-  open: [["corkscrew", "Tire-bouchon"], ["wine-bottle", "Bouteille"], ["champagne-cork", "Bouchon"]],
-  som:  [["bow-tie", "Nœud papillon"], ["grapes", "Grappe"], ["wine-glass", "Verre"]],
+const HDR_ICONS = [["bow-tie", "Nœud papillon"], ["wine-glass", "Verre"], ["grapes", "Grappe"],
+  ["corkscrew", "Tire-bouchon"], ["wine-bottle", "Bouteille"], ["champagne-cork", "Bouchon"]];
+
+// ── En-tête personnalisable (v8.0.0) ─────────────────────────────────────────
+// Trois cases au choix. `num` : la case affiche un chiffre ; sinon c'est un raccourci
+// (icône). `menu` : fonction à part entière, donc présente dans le menu ⋯ tant qu'elle
+// n'est pas affichée — rien ne devient inaccessible, rien n'apparaît deux fois.
+const HDR_TILES = {
+  bottles: { label: "bouteilles",  name: "Bouteilles",         icon: "🍾", menu: "Liste des bouteilles", num: (c) => c.bottles },
+  racks:   { label: "casiers",     name: "Casiers",            icon: "🗄️", menu: "Liste des casiers",    num: (c) => c.racks },
+  value:   { label: "valeur",      name: "Valeur",             icon: "💶", menu: "Valeur de la cave",    num: (c) => c.value > 0 ? `${Math.round(c.value).toLocaleString("fr-FR")} €` : "—" },
+  ready:   { label: "à boire",     name: "À boire",            icon: "🕐", num: (c) => c.ready },
+  free:    { label: "places",      name: "Places libres",      icon: "⬚",  num: (c) => c.free },
+  map:     { label: "carte",       name: "Carte des vins",     icon: "🌍", menu: "Carte des vins" },
+  journal: { label: "journal",     name: "Journal",            icon: "📓", menu: "Journal" },
+  bulk:    { label: "sélection",   name: "Sélection multiple", icon: "☑️", menu: "Sélection multiple" },
 };
-const hdrIconPref = (kind) => {
-  const def = kind === "open" ? "corkscrew" : "bow-tie";
-  try {
-    const v = localStorage.getItem(`millesime-ico-${kind}`);
-    if (v && HDR_ICON_PATHS[v]) return v;
-  } catch (e) {}
-  return def;
+const HDR_TILES_DEFAULT = ["bottles", "racks", "value"];
+// Liste sûre : 3 cases, clés connues, sans doublon ("" = case vide)
+const hdrTilesClean = (v) => {
+  if (!Array.isArray(v)) return [...HDR_TILES_DEFAULT];
+  const seen = new Set();
+  return [0, 1, 2].map((i) => (HDR_TILES[v[i]] && !seen.has(v[i])) ? (seen.add(v[i]), v[i]) : "");
 };
 const hdrIconSVG = (name, size = 16) =>
   `<svg viewBox="0 0 512 512" width="${size}" height="${size}" class="hdr-ico" aria-hidden="true">` +
@@ -1725,6 +1855,7 @@ class MillesimeCard extends HTMLElement {
     this._filter     = "all";
     this._filterEvent= "all";
     this._selected   = null;  // id bouteille sélectionnée
+    this._searchHits = null;  // vins trouvés par la recherche, mis en évidence (Set d'ids)
     this._modal      = null;
     this._modalStyle = null;
     this._unsubs        = [];
@@ -1732,7 +1863,8 @@ class MillesimeCard extends HTMLElement {
     this._view       = "2d";  // "2d" | "dot" | "3d"
     this._viewTouched = false; // l'utilisateur a basculé manuellement (prime sur default_view)
     this._filtersOpen = false; // sous-menu repliable
-    this._filterTab = "occasions"; // onglet actif du sous-menu
+    this._somMode   = "open";      // section du Sommelier : "open" | "audit" | "opp"
+    this._filterTab = "accords";   // onglet actif de « À ouvrir »
     this._occasionFilter = "";     // occasion sélectionnée (surbrillance cave)
     let lblMode = "both";
     try { lblMode = localStorage.getItem("millesime-labelmode") || "both"; } catch (e) {}
@@ -1763,8 +1895,20 @@ class MillesimeCard extends HTMLElement {
     try { rackLock = localStorage.getItem("millesime-rack-lock"); } catch (e) {}
     this._rackLock = rackLock === "1";
     this._rackLockStored = rackLock === "0" || rackLock === "1";   // choix fait avant la 7.6.1
-    this._rackLockTouched = false;   // l'utilisateur a basculé avant la réponse du serveur
-    this._userPrefs = null;          // préférences du compte HA (null = pas encore lues)
+    let anim = null;
+    try { anim = localStorage.getItem("millesime-shelf-anim"); } catch (e) {}
+    this._shelfAnim = ["slow", "fast", "off"].includes(anim) ? anim : "slow";   // clayettes de la vue 3D
+    this._openShelf = null;          // clayette ouverte : « casier|étagère »
+    this._locateNew = false;         // « Localiser » vient d'être demandé
+    this._userPrefsWait = {};        // choix faits avant la réponse du serveur
+    // En-tête (v8.0.0) : compte HA, avec un cache par appareil pour l'affichage immédiat
+    let hdr = null;
+    try { hdr = JSON.parse(localStorage.getItem("millesime-header") || "null"); } catch (e) {}
+    // Reprise de l'icône choisie avant la 8.0.0 pour « Sommelier » ou « À ouvrir »
+    let oldIco = null;
+    try { oldIco = localStorage.getItem("millesime-ico-som") || localStorage.getItem("millesime-ico-open"); } catch (e) {}
+    this._hdrTiles = hdrTilesClean(hdr?.tiles);
+    this._hdrIcon  = HDR_ICON_PATHS[hdr?.icon] ? hdr.icon : HDR_ICON_PATHS[oldIco] ? oldIco : "bow-tie";
     this._userPrefsOff = false;      // HA trop ancien ou refus : on reste par appareil
   }
 
@@ -1783,31 +1927,49 @@ class MillesimeCard extends HTMLElement {
       this._userPrefsOff = true;          // on garde le réglage de l'appareil
       return;
     }
-    const v = res?.value;
-    const server = (v && typeof v === "object" && !Array.isArray(v)) ? { ...v } : {};
-    if (this._rackLockTouched) {
-      // Bascule faite pendant la lecture : elle est la plus récente, elle gagne.
-      this._userPrefs = { ...server, rack_lock: this._rackLock };
-      return;
-    }
-    this._userPrefs = server;
-    if (typeof server.rack_lock === "boolean") {
-      this._setRackLockLocal(server.rack_lock);
-    } else if (this._rackLockStored) {
-      // Reprise : le choix fait sur cet appareil avant la 7.6.1 devient celui du compte.
-      this._saveUserPrefs({ rack_lock: this._rackLock });
-    }
+    const server = this._prefsObj(res?.value);
+    // Un choix fait pendant la lecture est le plus récent : il gagne sur le serveur.
+    // Reprise : le verrou posé sur cet appareil avant la 7.6.1 devient celui du compte.
+    const wait = this._userPrefsWait;
+    if (typeof server.rack_lock !== "boolean" && this._rackLockStored) wait.rack_lock ??= this._rackLock;
+    this._userPrefsReady = true;
+    const prefs = { ...server, ...wait };
+    if (typeof prefs.rack_lock === "boolean") this._setRackLockLocal(prefs.rack_lock);
+    if (prefs.header) this._setHeaderLocal(prefs.header);
+    if (Object.keys(wait).length) this._saveUserPrefs(wait);
+    this._userPrefsWait = {};
   }
 
+  _prefsObj(v) { return (v && typeof v === "object" && !Array.isArray(v)) ? { ...v } : {}; }
+
+  // Enregistre une partie des préférences. HA stocke l'objet entier : on relit donc
+  // juste avant d'écrire, sinon une tablette ouverte depuis des jours effacerait un
+  // réglage changé entre-temps sur le téléphone.
   async _saveUserPrefs(patch) {
-    this._userPrefs = { ...(this._userPrefs || {}), ...patch };
     if (this._userPrefsOff || !this._hass?.connection) return;
-    try {
-      await this._hass.connection.sendMessagePromise(
-        { type: "frontend/set_user_data", key: MM_USER_PREFS_KEY, value: this._userPrefs });
-    } catch (e) {
-      console.warn("[Millésime] préférences du compte non enregistrées :", e);
-    }
+    if (!this._userPrefsReady) { Object.assign(this._userPrefsWait, patch); return; }
+    const conn = this._hass.connection;
+    this._prefsQueue = (this._prefsQueue || Promise.resolve()).then(async () => {
+      try {
+        const cur = await conn.sendMessagePromise({ type: "frontend/get_user_data", key: MM_USER_PREFS_KEY });
+        await conn.sendMessagePromise({ type: "frontend/set_user_data", key: MM_USER_PREFS_KEY,
+          value: { ...this._prefsObj(cur?.value), ...patch } });
+      } catch (e) {
+        console.warn("[Millésime] préférences du compte non enregistrées :", e);
+      }
+    });
+    return this._prefsQueue;
+  }
+
+  // En-tête : applique à l'écran et garde une copie sur l'appareil
+  _setHeaderLocal({ tiles, icon } = {}) {
+    const before = JSON.stringify([this._hdrTiles, this._hdrIcon]);
+    if (tiles) this._hdrTiles = hdrTilesClean(tiles);
+    if (HDR_ICON_PATHS[icon]) this._hdrIcon = icon;
+    try { localStorage.setItem("millesime-header", JSON.stringify({ tiles: this._hdrTiles, icon: this._hdrIcon })); } catch (e) {}
+    if (before === JSON.stringify([this._hdrTiles, this._hdrIcon])) return;
+    if (this._modal && this._modalType !== "custom") this._pendingRender = true;
+    else this._render();
   }
 
   // Applique l'état du verrou à l'écran et dans le cache de l'appareil.
@@ -2200,6 +2362,7 @@ class MillesimeCard extends HTMLElement {
     this._bulkMode = false;
     this._bulkSel?.clear();
     this._cellarId = cid;
+    this._selected = null; this._searchHits = null; this._occasionFilter = ""; this._openShelf = null;
     try { localStorage.setItem("millesime-cellar", cid); } catch (e) {}
     this._fetchData();
   }
@@ -2410,33 +2573,6 @@ class MillesimeCard extends HTMLElement {
     });
   }
 
-  // ── Gestion des erreurs de recherche ─────────────────────────────────────────
-
-  _handleSearchError(error, source, resultsEl) {
-    if (!error) return;
-    const msg = ERROR_MESSAGES[error];
-    if (!msg) return;
-
-    // Quota dépassé = warning visible (mais résultats OFF disponibles)
-    // v7.1.5 : timeout = panne passagère (repli OFF possible) → avertissement ;
-    // no_model = vraie erreur de configuration de la clé → erreur
-    const level = ["quota_exceeded", "service_unavailable", "timeout", "truncated"].includes(error)
-      ? "warning" : "error";
-
-    // Afficher sous la barre de recherche si des résultats OFF existent
-    const banner = document.createElement("div");
-    banner.className = `mm-search-banner mm-search-banner--${level}`;
-    banner.textContent = msg;
-    if (resultsEl && resultsEl.parentNode) {
-      resultsEl.parentNode.insertBefore(banner, resultsEl);
-    }
-
-    // Toast si c'est une erreur critique (pas de résultats)
-    if (error === "invalid_key" || error === "parse_error") {
-      this._showToast(level, msg);
-    }
-  }
-
   // ── Modal ─────────────────────────────────────────────────────────────────────
 
   _openModal(type, opts = {}) {
@@ -2446,8 +2582,9 @@ class MillesimeCard extends HTMLElement {
     // cours — la localisation d'une bouteille (_selected) ET le filtre d'occasion
     // (_occasionFilter, qui grise les bouteilles hors occasion). C'était la seule
     // vue sans porte de sortie évidente.
-    if (type === "detail" && (this._selected || this._occasionFilter)) {
+    if (type === "detail" && (this._selected || this._searchHits || this._occasionFilter)) {
       this._selected = null;
+      this._searchHits = null;
       this._occasionFilter = "";
       this._render();
     }
@@ -2484,7 +2621,6 @@ class MillesimeCard extends HTMLElement {
     if (type === "search")    box.innerHTML = this._searchModalHTML();
     if (type === "bottlelist") box.innerHTML = this._bottleListHTML();
     if (type === "racklist")  box.innerHTML = this._rackListHTML();
-    if (type === "openpage")  box.innerHTML = this._openPageHTML();
     if (type === "options")   box.innerHTML = this._optionsHTML();
     if (type === "custom")    box.innerHTML = this._customHTML();
     if (type === "moverack") box.innerHTML = this._moveRackHTML(opts.rack);
@@ -2523,7 +2659,6 @@ class MillesimeCard extends HTMLElement {
     if (type === "search")    this._bindSearchModal(box);
     if (type === "bottlelist") this._bindBottleList(box);
     if (type === "racklist")  this._bindRackList(box);
-    if (type === "openpage")  this._bindOpenPage(box);
     if (type === "options")   this._bindOptionsModal(box);
     if (type === "custom")    this._bindCustomModal(box);
     if (type === "moverack") this._bindMoveRack(box, opts.rack);
@@ -2811,8 +2946,6 @@ class MillesimeCard extends HTMLElement {
     geoWarn();
   }
 
-  // ── HTML formulaire bouteille ──────────────────────────────────────────────────
-
   // ── Contradictions IA vs saisie (v7.1.9) ──────────────────────────────────
   // Jusqu'ici, un résultat Gemini ÉCRASAIT silencieusement ce que l'utilisateur
   // avait saisi. Or l'IA se trompe parfois de cuvée : on compare donc, et on
@@ -2826,6 +2959,7 @@ class MillesimeCard extends HTMLElement {
     { id: "bt-region",      key: "region",      label: "Région",      icon: "🌍" },
     { id: "bt-country",     key: "country",     label: "Pays",        icon: "🗺️" },
     { id: "bt-price",       key: "price",       label: "Prix",        icon: "💶", price: true },
+    { id: "bt-alcohol",     key: "alcohol",     label: "Degré",       icon: "🌡️", degree: true },
   ];
 
   // Deux textes sont « équivalents » si seules la casse, les accents ou la
@@ -2855,6 +2989,13 @@ class MillesimeCard extends HTMLElement {
         const gap = Math.abs(b - a) / a;
         // Seuil de 30 % : un écart de prix marqué signale souvent une AUTRE cuvée
         if (gap >= 0.30) conflicts.push({ ...f, mine, theirs, gap: Math.round(gap * 100) });
+        continue;
+      }
+      if (f.degree) {
+        const a = parseFloat(mine.replace(",", ".")), b = parseFloat(theirs);
+        if (a > 0 && b > 0 && Math.abs(a - b) >= 0.1) {
+          conflicts.push({ ...f, mine: mine.replace(".", ",") + " % vol", theirs: theirs.replace(".", ",") + " % vol", value: b });
+        }
         continue;
       }
       if (!this._sameText(mine, theirs)) conflicts.push({ ...f, mine, theirs });
@@ -2927,7 +3068,7 @@ class MillesimeCard extends HTMLElement {
       conflicts.forEach((c, i) => {
         if (picks[i] !== "theirs") return;
         const el = box.querySelector(`#${c.id}`);
-        if (el) el.value = c.theirs;
+        if (el) el.value = c.value ?? c.theirs;
       });
       box._mmSyncPickers?.();   // v7.1.10 : menus alignés après arbitrage
       close();
@@ -3108,6 +3249,13 @@ class MillesimeCard extends HTMLElement {
         </div>
         <div class="mm-row">
           <div class="mm-field">
+            <label class="mm-label">Degré d'alcool (% vol)</label>
+            <input class="mm-input" id="bt-alcohol" type="number" step="0.1" min="0" max="25" inputmode="decimal"
+              placeholder="13,5" value="${b.alcohol || ""}">
+          </div>
+        </div>
+        <div class="mm-row">
+          <div class="mm-field">
             <label class="mm-label">Producteur</label>
             <input class="mm-input" id="bt-producer" list="dl-producer" autocomplete="off"
               value="${esc(b.producer || "")}" placeholder="Domaine...">
@@ -3204,7 +3352,7 @@ class MillesimeCard extends HTMLElement {
         <!-- Photo de la bouteille (prise / galerie / URL) -->
         <div class="mm-field">
           <label class="mm-label">📷 Photo de la bouteille</label>
-          <div class="mm-photo-box" id="bt-photo-box">
+          <div class="mm-photo-box">
             <div class="mm-photo-thumb ${b.image_url ? "" : "empty"}" id="bt-photo-thumb">
               ${b.image_url ? `<img src="${esc(b.image_url)}" alt="">` : `<span class="mm-photo-ph">Aucune photo</span>`}
             </div>
@@ -3457,6 +3605,7 @@ class MillesimeCard extends HTMLElement {
       set("bt-from",        w.drink_from  || "");
       set("bt-until",       w.drink_until || "");
       set("bt-vrating",     w.vivino_rating || "");
+      set("bt-alcohol",     w.alcohol || "");          // degré lu sur l'étiquette par l'IA
       if (w.price > 0) { const el = box.querySelector("#bt-price"); if (el) el.value = w.price; }
       // N'écrase l'image que si l'utilisateur n'a pas déjà mis sa propre photo
       const imgEl = box.querySelector("#bt-image_url");
@@ -3735,6 +3884,7 @@ class MillesimeCard extends HTMLElement {
         country:       txt("bt-country"),
         grapes:        txt("bt-grapes"),          // v7.1.9 : cépages (liste séparée par virgules)
         price:         num("bt-price"),
+        alcohol:       Math.round(num("bt-alcohol") * 10) / 10,   // % vol, 0 = non renseigné
         drink_from:    txt("bt-from"),
         drink_until:   txt("bt-until"),
         notes:         txt("bt-notes"),
@@ -4029,8 +4179,6 @@ class MillesimeCard extends HTMLElement {
     }).join("");
   }
 
-  // ── Fiche détail bouteille ─────────────────────────────────────────────────────
-
   // ── Profil aromatique (v7.0.0, refondu v7.0.1, nomenclature v7.1.0) ─────────
   // Format backend : "Fruité:45|Boisé:20|Épicé:15|…" sur les 11 SÉRIES
   // AROMATIQUES œnologiques (v7.1.0 : Empyreumatique, Fermentaire, Sous-bois,
@@ -4218,6 +4366,7 @@ class MillesimeCard extends HTMLElement {
         <div class="mm-detail-grid">
           ${_drow("Millésime",  b.vintage)}
           ${_drow("Format",     b.size || "75cl")}
+          ${b.alcohol > 0 ? _drow("Degré", String(b.alcohol).replace(".", ",") + " % vol") : ""}
           ${_drow("Région",     [b.region, b.country].filter(Boolean).join(", "))}
           <div class="mm-drow"><span class="mm-drow-label">Prix</span><span class="mm-drow-value det-price-display">${b.price ? `${b.price} €` : ""}</span></div>
           ${(b.slots?.length > 0) ? `<div class="mm-drow" style="grid-column:1/-1">
@@ -4325,8 +4474,6 @@ class MillesimeCard extends HTMLElement {
     box.querySelector("#dup-rack")?.addEventListener("change", renderDupPicker);
     renderDupPicker();
   }
-
-  // ── Édition d'une bouteille (format / commentaire propres à l'emplacement) ──
 
   // ── Retrait ciblé / groupé ─────────────────────────────────
   // Permet de cocher plusieurs bouteilles d'un même vin pour les retirer en une
@@ -4793,7 +4940,7 @@ class MillesimeCard extends HTMLElement {
           <div class="rp-toolbar">
             <label class="mm-label" style="margin:0">Lot sélectionné (<span id="rel-count">${entries.length}</span> bouteille${entries.length > 1 ? "s" : ""})</label>
           </div>
-          <div class="rel-list" id="rel-lot">
+          <div class="rel-list">
             ${entries.map((e, i) => {
               const wt = WINE_TYPES[e.type] || WINE_TYPES.red;
               return `
@@ -4819,7 +4966,7 @@ class MillesimeCard extends HTMLElement {
         ${bottlesBlock}
         <div class="mm-field">
           <label class="mm-label">Type de sortie</label>
-          <div class="sub-tabs" id="rel-reason-tabs" style="margin-bottom:0">
+          <div class="sub-tabs" style="margin-bottom:0">
             <button type="button" class="sub-tab active" data-reason="sell">💰 Vente</button>
             <button type="button" class="sub-tab" data-reason="gift">🎁 Cadeau / Offert</button>
           </div>
@@ -5279,68 +5426,173 @@ class MillesimeCard extends HTMLElement {
   _searchModalHTML() {
     return `
       <div class="mm-header">
-        <span class="mm-title">🔍 Rechercher une bouteille</span>
+        <span class="mm-title">Rechercher dans la cave</span>
         <button class="mm-close" data-close>✕</button>
       </div>
-      <div class="mm-body">
-        <div class="mm-search-wrap" style="margin-bottom:12px">
-          <span class="mm-search-icon">🔍</span>
-          <input class="mm-input mm-search-input" id="gsearch-query"
-            placeholder="Nom, producteur, appellation..." autocomplete="off">
-        </div>
-        <div id="gsearch-results"></div>
+      <div class="gs-bar">
+        <input type="search" id="gsearch-query" class="gs-input" enterkeyhint="search" inputmode="search"
+          placeholder="Un nom, une année, un cépage…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <button class="gs-clear" id="gsearch-clear" aria-label="Effacer la recherche" hidden>✕</button>
       </div>
-      <div class="mm-footer">
-        <button class="mm-btn mm-btn-ghost" data-close>Fermer</button>
-      </div>`;
+      <div class="mm-body gs-body" id="gsearch-results"></div>
+      <div class="gs-foot" id="gsearch-foot" hidden><button class="mm-btn mm-btn-primary"></button></div>`;
+  }
+
+  // Noms des casiers où se trouve un vin (texte cherchable)
+  _searchPlaces(w) {
+    return [...new Set((w.slots || []).map(s => this._findRack(s.rack_id)?.name).filter(Boolean))].join(" ");
+  }
+
+  // Image d'un vin : portrait 3D s'il est prêt, sinon la bouteille dessinée de la vue 2D
+  _portraitHTML(w) {
+    const src = this._portraitOf?.(w);
+    if (src) return `<img class="gs-bt" src="${src}" alt="">`;
+    const t = WINE_TYPES[w.type] || WINE_TYPES.red;
+    return `<span class="gs-bt gs-bt--2d" data-pt="${esc(w.id)}">${BOTTLE_MINI(t.color, null, w.type, false, w.size, shapeKindOf(w))}</span>`;
+  }
+
+  // Prépare les portraits 3D manquants, quelques-uns par image pour rester fluide
+  _fillPortraits(root) {
+    if (this._view !== "3d" || !this._portraitRender || !this._portraitOf) return;
+    clearTimeout(this._ptTimer);
+    const step = () => {
+      if (!root.isConnected) return;
+      const todo = [...root.querySelectorAll("[data-pt]")].slice(0, 4);
+      if (!todo.length) return;
+      const byId = Object.fromEntries((this._data?.wines || []).map(w => [w.id, w]));
+      try { if (!this._portraitRender(todo.map(el => byId[el.dataset.pt]).filter(Boolean))) return; }
+      catch (e) { return; }                         // on garde la bouteille dessinée
+      for (const el of todo) {
+        const w = byId[el.dataset.pt], src = w && this._portraitOf(w);
+        if (src) el.outerHTML = `<img class="gs-bt" src="${src}" alt="">`; else el.removeAttribute("data-pt");
+      }
+      this._ptTimer = setTimeout(step, 16);
+    };
+    this._ptTimer = setTimeout(step, 30);
+  }
+
+  // Où est le vin, une ligne par casier : « Étage 3 · n°5 » ou « Étage 7 · 4 bouteilles »
+  _searchWhere(w) {
+    const by = new Map();
+    for (const s of (w.slots || [])) { if (!by.has(s.rack_id)) by.set(s.rack_id, []); by.get(s.rack_id).push(s); }
+    return [...by].map(([id, list]) => list.length === 1 ? this._slotLabel(list[0])
+      : `${this._findRack(id)?.name || "Casier"} · ${list.length} bouteilles`);
+  }
+
+  // Suggestions tirées de la cave réelle : couleurs présentes, puis ce qui revient le plus
+  _searchSuggestions(wines) {
+    const top = (vals, n) => {
+      const c = new Map();
+      for (const v of vals) if (v) c.set(v, (c.get(v) || 0) + 1);
+      return [...c].sort((a, b) => b[1] - a[1]).slice(0, n).map(x => x[0]);
+    };
+    return [
+      ["Millésime",   top(wines.map(w => /^\d{4}$/.test(w.vintage) ? w.vintage : ""), 5)],
+      ["Appellation", top(wines.map(w => w.appellation), 4)],
+      ["Cépage",      top(wines.flatMap(w => String(Array.isArray(w.grapes) ? w.grapes.join(",") : (w.grapes || "")).split(",").map(g => g.trim())), 4)],
+      ["Pays",        top(wines.map(w => w.country === "France" ? "" : w.country), 5)],
+    ].filter(g => g[1].length);
   }
 
   _bindSearchModal(box) {
     const input   = box.querySelector("#gsearch-query");
+    const clear   = box.querySelector("#gsearch-clear");
     const results = box.querySelector("#gsearch-results");
+    const foot    = box.querySelector("#gsearch-foot");
+    const wines   = () => this._data?.wines || [];
+    const place   = (w) => this._searchPlaces(w);
+    const setQuery = (q) => { input.value = q; render(); input.focus(); };
 
-    const render = (q) => {
-      const query = q.trim().toLowerCase();
-      if (!query) {
-        results.innerHTML = `<div class="mm-viv-loading">Tapez pour rechercher dans votre cave…</div>`;
-        return;
-      }
-      const matches = (this._data?.wines || []).filter((w) =>
-        [w.name, w.producer, w.appellation, w.region, w.vintage]
-          .filter(Boolean).join(" ").toLowerCase().includes(query)
-      );
-      if (!matches.length) {
-        results.innerHTML = `<div class="mm-viv-loading">Aucune bouteille trouvée pour « ${esc(q)} »</div>`;
-        return;
-      }
-      results.innerHTML = matches.map((w) => {
-        const t = WINE_TYPES[w.type] || WINE_TYPES.red;
-        return `
-        <div class="mm-viv-item gsearch-item" data-id="${esc(w.id)}">
-          <span style="font-size:1.38em;flex-shrink:0">${t.emoji}</span>
-          <div style="flex:1;min-width:0">
-            <div class="mm-viv-name">${esc(w.name)}${w.vintage ? " " + esc(w.vintage) : ""}</div>
-            <div class="mm-viv-sub">${[w.appellation, w.producer].filter(Boolean).map(esc).join(" · ")}</div>
-            <div class="mm-slot-badges" style="margin-top:3px">${this._slotBadges(w.slots, w)}</div>
-          </div>
-          ${w.price ? `<span style="color:var(--mm-text);font-weight:600;font-size:0.92em;flex-shrink:0">${esc(String(w.price))}€</span>` : ""}
-        </div>`;
-      }).join("");
+    const render = () => {
+      const q = input.value;
+      this._searchQuery = q;
+      clear.hidden = !q;
+      results.scrollTop = 0;
+      const { tokens, hits, fuzzy } = searchWines(wines(), q, place);
 
-      results.querySelectorAll(".gsearch-item").forEach((el) =>
-        el.addEventListener("click", () => {
-          const wine = (this._data?.wines || []).find((x) => x.id === el.dataset.id);
-          if (wine) {
-            this._closeModal();
-            this._openModal("detail", { wine });
-          }
-        })
-      );
+      foot.hidden = true;
+      if (!tokens.length) {
+        const types = Object.keys(WINE_TYPES).map(t => wines().find(w => w.type === t)).filter(Boolean);
+        results.innerHTML = `
+          <div class="gs-shelf gs-shelf--types">${types.map(w => `
+            <button class="gs-item" data-q="${esc(WINE_TYPES[w.type].label)}">
+              ${this._portraitHTML(w)}<span class="gs-plank"></span>
+              <span class="gs-name">${esc(WINE_TYPES[w.type].label)}</span></button>`).join("")}</div>
+          ${this._searchSuggestions(wines()).map(([label, vals]) => `
+          <div class="gs-sug"><div class="gs-sug-l">${label}</div>
+            <div class="gs-chips">${vals.map(v => `<button class="gs-chip" data-q="${esc(v)}">${esc(v)}</button>`).join("")}</div></div>`).join("")}`;
+      } else if (!hits.length) {
+        // Rien ne réunit tous les mots : dire ce que chacun trouve seul
+        const each = tokens.length > 1 ? tokens.map(t => [t, searchWines(wines(), t, place).hits.length]) : [];
+        results.innerHTML = `<div class="gs-none"><b>Aucun vin ne correspond à « ${esc(q.trim())} »</b>
+          ${each.some(x => x[1]) ? `<span>Mots pris séparément :</span>
+            <div class="gs-chips">${each.map(([t, n]) => n
+              ? `<button class="gs-chip" data-q="${esc(t)}">${esc(t)} · ${n}</button>`
+              : `<span class="gs-chip gs-chip--off">${esc(t)} · 0</span>`).join("")}</div>`
+          : `<span>Vérifiez l'orthographe ou essayez un mot plus court.</span>`}</div>`;
+      } else {
+        const nb = hits.reduce((n, h) => n + (h.wine.slots || []).length, 0);
+        const marks = fuzzy ? [] : tokens;
+        results.innerHTML = `
+          <div class="gs-count">${fuzzy ? "Orthographe proche : " : ""}${hits.length} vin${hits.length > 1 ? "s" : ""} · ${nb} bouteille${nb > 1 ? "s" : ""}</div>
+          <div class="gs-shelf">${hits.map(({ wine: w, why }) => {
+            const n = (w.slots || []).length;
+            const seen = ["name", "vintage", "type", "place", w.appellation ? "appellation" : "region"];
+            const src = Object.fromEntries(searchFields(w, place(w)).map(f => [f[0], f[3]]));
+            const x = why.find(y => !seen.includes(y.key));   // mot trouvé ailleurs que dans ce qui est affiché
+            const txt = !x ? "" : x.key === "size" ? (SEARCH_SIZE_NAMES[w.size] || w.size || "75cl")
+              : x.key === "alcohol" ? src.alcohol.replace(".", ",") + " % vol" : this._searchExcerpt(src[x.key], marks);
+            const racks = [...new Set((w.slots || []).map(s => this._findRack(s.rack_id)?.name || "Casier"))];
+            return `
+            <div class="gs-item" data-id="${esc(w.id)}">
+              <button class="gs-open" data-open aria-label="Ouvrir la fiche de ${esc(w.name || "ce vin")}">
+                ${this._portraitHTML(w)}${n > 1 ? `<span class="gs-qty">×${n}</span>` : ""}</button>
+              <span class="gs-plank"></span>
+              ${n ? `<button class="gs-plate" data-loc title="${esc(this._searchWhere(w).join(", "))}" aria-label="Voir dans la cave : ${esc(racks.join(", "))}"><span>${esc(racks[0])}</span>${racks.length > 1 ? `<b>+${racks.length - 1}</b>` : ""}</button>`
+                  : `<span class="gs-plate gs-plate--off"><span>À placer</span></span>`}
+              <button class="gs-cap" data-open tabindex="-1">
+                <span class="gs-name">${searchMark(w.name || "Sans nom", marks)}</span>
+                <span class="gs-sub">${[w.vintage, w.appellation || w.region].filter(Boolean).map(v => searchMark(v, marks)).join(" · ")}</span>
+                ${txt ? `<span class="gs-why">${searchMark(txt, marks)}</span>` : ""}
+              </button>
+            </div>`;
+          }).join("")}${[3, 4].map(c => `<div class="gs-fill gs-fill--${c}"><span class="gs-bt"></span><span class="gs-plank"></span></div>`
+            .repeat((c - hits.length % c) % c)).join("")}</div>`;
+        const placed = hits.map(h => h.wine).filter(w => (w.slots || []).length);
+        if (placed.length > 1) {
+          foot.hidden = false;
+          foot.querySelector("button").textContent = `Éclairer ces ${placed.length} vins dans la cave`;
+          foot.querySelector("button").onclick = () => this._showHits(placed);
+        }
+      }
+      this._fillPortraits(results);
+      results.querySelectorAll("[data-q]").forEach(b => b.addEventListener("click", () => setQuery(b.dataset.q)));
     };
 
-    render("");
-    input?.addEventListener("input", () => render(input.value));
-    setTimeout(() => input?.focus(), 150);
+    results.addEventListener("click", (e) => {
+      const row = e.target.closest(".gs-item[data-id]"); if (!row) return;
+      const wine = wines().find(x => x.id === row.dataset.id); if (!wine) return;
+      if (e.target.closest("[data-loc]")) this._locateBottle(wine);
+      else this._openModal("detail", { wine });
+    });
+    // La recherche précédente revient à la réouverture (on enchaîne souvent plusieurs fiches)
+    input.value = this._searchQuery || "";
+    input.addEventListener("input", render);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });   // referme le clavier
+    clear.addEventListener("click", () => setQuery(""));
+    render();
+    if (input.value) input.select();
+  }
+
+  // Extrait court autour du premier mot trouvé (notes, accords, dégustation)
+  _searchExcerpt(text, tokens) {
+    const t = String(text || "").replace(/\s+/g, " ").trim();
+    if (t.length <= 70) return t;
+    const parts = t.split(" ");
+    let i = parts.findIndex(p => /<mark>/.test(searchMark(p, tokens))); if (i < 0) i = 0;
+    let from = Math.max(0, i - 4), out = parts.slice(from).join(" ");
+    if (out.length > 70) out = out.slice(0, 70).replace(/\s\S*$/, "") + "…";
+    return (from ? "…" : "") + out;
   }
 
   // ── Liste des bouteilles (clic sur le compteur) + export CSV ────────────────
@@ -5442,7 +5694,7 @@ class MillesimeCard extends HTMLElement {
         <button class="mm-close" data-close>✕</button>
       </div>
       <div class="vlist-search-wrap">
-        <input type="text" id="vlist-search" class="vlist-search" placeholder="🔍 Rechercher un vin, une région, un producteur…" autocomplete="off">
+        <input type="text" id="vlist-search" class="vlist-search" placeholder="🔍 Un nom, une année, un cépage…" autocomplete="off">
       </div>
       <div class="mm-body">${body}</div>
       <div class="mm-footer">
@@ -5463,16 +5715,11 @@ class MillesimeCard extends HTMLElement {
     // Recherche en direct dans la liste
     const search = box.querySelector("#vlist-search");
     if (search) {
-      const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const apply = () => {
-        const q = norm(search.value.trim());
-        const wines = this._data?.wines || [];
-        const byId = Object.fromEntries(wines.map(w => [w.id, w]));
+        const { tokens, hits } = searchWines(this._data?.wines || [], search.value, (w) => this._searchPlaces(w));
+        const ok = new Set(hits.map(h => h.wine.id));
         box.querySelectorAll(".vlist-wine[data-wine]").forEach((row) => {
-          const w = byId[row.dataset.wine];
-          // v7.6.4 : la recherche trouve aussi un mot des notes personnelles (« cadeau de Paul »…)
-          const hay = norm([w?.name, w?.region, w?.appellation, w?.producer, w?.vintage, w?.notes].join(" "));
-          row.style.display = (!q || hay.includes(q)) ? "" : "none";
+          row.style.display = (!tokens.length || ok.has(row.dataset.wine)) ? "" : "none";
         });
         // Masquer les en-têtes région/couleur devenus vides
         box.querySelectorAll(".vlist-region-head").forEach((rh) => {
@@ -5534,7 +5781,7 @@ class MillesimeCard extends HTMLElement {
                   if (w.event) meta.push(`<span class="vm">📅 ${esc(fmtEvent(w.event))}</span>`);
                   return `
                   <div class="vlist-wine rk-wine" data-wine="${esc(w.id)}"
-                       data-hay="${esc([w.name, w.region, w.appellation, w.producer, w.vintage, rackName].join(" "))}">
+                       data-rack="${esc(rackName)}">
                     <div class="vlist-wine-top">
                       <span class="vlist-wine-name"><span class="rk-dot" style="background:${t.color}"></span>${w.favorite ? '<span class="vfav">★</span> ' : ""}${esc(w.name || "Sans nom")}${w.vintage ? ` <i>${esc(w.vintage)}</i>` : ""}</span>
                       <span class="vlist-wine-tail">
@@ -5560,7 +5807,7 @@ class MillesimeCard extends HTMLElement {
         <button class="mm-close" data-close>✕</button>
       </div>
       <div class="vlist-search-wrap">
-        <input type="text" id="rklist-search" class="vlist-search" placeholder="🔍 Rechercher un vin, un casier, une région…" autocomplete="off">
+        <input type="text" id="rklist-search" class="vlist-search" placeholder="🔍 Un nom, une année, un casier…" autocomplete="off">
       </div>
       <div class="mm-body">${body}</div>
       <div class="mm-footer">
@@ -5579,11 +5826,16 @@ class MillesimeCard extends HTMLElement {
     // Recherche en direct
     const search = box.querySelector("#rklist-search");
     if (search) {
-      const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const apply = () => {
-        const q = norm(search.value.trim());
-        box.querySelectorAll(".rk-wine[data-hay]").forEach((row) => {
-          row.style.display = (!q || norm(row.dataset.hay).includes(q)) ? "" : "none";
+        // Par casier : seul le casier de LA ligne compte (un vin peut être dans plusieurs)
+        const wines = this._data?.wines || [], cache = new Map();
+        const hitsFor = (rackName) => {
+          if (!cache.has(rackName)) cache.set(rackName, new Set(searchWines(wines, search.value, () => rackName).hits.map(h => h.wine.id)));
+          return cache.get(rackName);
+        };
+        const q = searchTokens(search.value).length > 0;
+        box.querySelectorAll(".rk-wine[data-rack]").forEach((row) => {
+          row.style.display = (!q || hitsFor(row.dataset.rack).has(row.dataset.wine)) ? "" : "none";
         });
         // Masquer les en-têtes de casier (et "Casier vide") devenus sans résultat
         box.querySelectorAll(".rk-head[data-rack-head]").forEach((rh) => {
@@ -5691,6 +5943,7 @@ class MillesimeCard extends HTMLElement {
       ${row("Producteur", wine.producer)}
       ${row("Appellation", wine.appellation)}
       ${row("Région", [wine.region, wine.country].filter(Boolean).join(", "))}
+      ${wine.alcohol > 0 ? row("Degré", String(wine.alcohol).replace(".", ",") + " % vol") : ""}
       ${wine.vivino_rating ? row("Note", wine.vivino_rating + " / 5 ★") : ""}
       ${apo ? row("Apogée", apo) : ""}
       ${evt ? row("Occasion", evt) : ""}
@@ -5747,10 +6000,30 @@ class MillesimeCard extends HTMLElement {
     if (this._lp3Timer) { clearTimeout(this._lp3Timer); this._lp3Timer = null; }
   }
 
+  // Fin de toute mise en évidence (Localiser ou recherche)
+  _clearHighlight() {
+    if (!this._selected && !this._searchHits && !this._occasionFilter) return false;
+    this._selected = null; this._searchHits = null; this._occasionFilter = "";
+    this._render();
+    return true;
+  }
+
+  // Recherche : éclaire les vins trouvés, les autres bouteilles s'effacent
+  _showHits(wines) {
+    this._closeModal();
+    this._selected = null; this._occasionFilter = "";
+    this._openShelf = null;          // clayettes fermées : on veut voir toute la cave
+    this._searchHits = new Set(wines.map(w => w.id));
+    this._render();
+    this._showToast("info", `${wines.length} vins éclairés dans la cave`);
+  }
+
   _locateBottle(wine) {
     const slot = (wine.slots || [])[0];
     this._closeModal();
+    this._searchHits = null; this._occasionFilter = "";
     this._selected = wine.id;
+    this._locateNew = true;          // la vue 3D ouvre sa clayette une fois, si elles y sont toutes
     this._render();
     // Défilement vers la bouteille (utile en 2D / pastilles ; en 3D le halo suffit)
     setTimeout(() => {
@@ -5769,7 +6042,7 @@ class MillesimeCard extends HTMLElement {
   _exportCSV() {
     const wines = this._data?.wines || [];
     const cols = ["Nom", "Millésime", "Type", "Appellation", "Région", "Pays", "Producteur",
-                  "Prix", "Note", "Format", "Emplacement", "Événement", "Coup de cœur", "Apogée début", "Apogée fin",
+                  "Prix", "Note", "Degré", "Format", "Emplacement", "Événement", "Coup de cœur", "Apogée début", "Apogée fin",
                   "Provenance", "Détail provenance"];
     const cell = (v) => {
       const s = String(v ?? "");
@@ -5783,7 +6056,7 @@ class MillesimeCard extends HTMLElement {
       for (const s of (w.slots || [])) {
         lines.push([
           w.name, w.vintage, t.label, w.appellation, w.region, w.country, w.producer,
-          w.price || "", w.vivino_rating || "", w.size || "75cl",
+          w.price || "", w.vivino_rating || "", w.alcohol ? String(w.alcohol).replace(".", ",") : "", s.size || w.size || "75cl",
           this._slotLabel(s), evt, w.favorite ? "Oui" : "", w.drink_from || "", w.drink_until || "",
           prov.type ? prov.label : "", prov.detail,
         ].map(cell).join(";"));
@@ -5802,33 +6075,33 @@ class MillesimeCard extends HTMLElement {
     this._showToast("success", "Export CSV téléchargé 📥");
   }
 
-  // ── Déplacer le contenu d'un casier vers un autre ───────────────────────────
-
   // ── Capteurs température / hygrométrie ──────────────────────────────────────
-
-  // ── Gestion des caves (multi-caves) ──────────────────────────────────────────
 
   // ── Sommelier IA v7.0.0 : conseil d'achat & analyse d'opportunité ──────────
   // Concepts inspirés de ha-cellier-ia (aldoushx), réimplémentés nativement.
   // Les prix affichés sont des ESTIMATIONS du modèle, jamais des cotations.
 
+  // v8.0.0 : une seule fenêtre. « À ouvrir » (ma cave), « Conseil d'achat » et
+  // « Opportunité » (ce que je n'ai pas encore).
   _sommelierHTML() {
-    const mode = this._somMode || "audit";
+    const mode = this._somMode;
     const cellarName = esc(this._data?.cellar?.name || "Millésime");
     const REGIONS = ["", "Bordeaux", "Bourgogne", "Vallée du Rhône", "Loire", "Alsace",
       "Champagne", "Beaujolais", "Languedoc-Roussillon", "Provence", "Sud-Ouest",
       "Jura", "Savoie", "Corse", "Italie", "Espagne", "Portugal", "Allemagne", "Monde"];
     return `
       <div class="mm-header">
-        <span class="mm-title">🧠 Sommelier — ${cellarName}</span>
+        <span class="mm-title">Sommelier — ${cellarName}</span>
         <button class="mm-close" data-close>✕</button>
       </div>
       <div class="mm-body">
-        <div class="seg3 seg3--sub som-mode" id="som-mode">
+        <div class="seg3 som-mode" id="som-mode">
+          <button type="button" class="seg3-btn ${mode === "open" ? "active" : ""}" data-mode="open">🍾<span class="seg3-lbl">À ouvrir</span></button>
           <button type="button" class="seg3-btn ${mode === "audit" ? "active" : ""}" data-mode="audit">🛒<span class="seg3-lbl">Conseil d'achat</span></button>
           <button type="button" class="seg3-btn ${mode === "opp" ? "active" : ""}" data-mode="opp">🏪<span class="seg3-lbl">Opportunité</span></button>
         </div>
-        <div class="som-pane" id="som-pane-audit" style="display:${mode === "audit" ? "block" : "none"}">
+        <div class="som-pane" data-pane="open" ${mode === "open" ? "" : "hidden"}>${this._openPaneHTML()}</div>
+        <div class="som-pane" data-pane="audit" ${mode === "audit" ? "" : "hidden"}>
           <div class="acc-hint">L'IA audite l'équilibre de la cave (styles, trous et embouteillages d'apogée) et propose <b>5 achats précis</b> pour la compléter. Prix indicatifs.</div>
           <div class="som-fields">
             <label class="acc-menu-lbl">💶 Budget max / bouteille</label>
@@ -5841,7 +6114,7 @@ class MillesimeCard extends HTMLElement {
           <button class="acc-go acc-menu-go" id="som-audit-go">🛒 Lancer l'audit</button>
           <div class="acc-list" id="som-audit-result"></div>
         </div>
-        <div class="som-pane" id="som-pane-opp" style="display:${mode === "opp" ? "block" : "none"}">
+        <div class="som-pane" data-pane="opp" ${mode === "opp" ? "" : "hidden"}>
           <div class="acc-hint">En magasin devant une bouteille ? Saisissez-la (ou scannez l'étiquette 📷) : l'IA vérifie les doublons, l'embouteillage d'apogée, le millésime et le prix à viser.</div>
           <div class="acc-searchwrap">
             <input type="text" class="mm-input acc-search" id="som-opp-text" placeholder="ex. Château Talbot Saint-Julien 2019" autocomplete="off">
@@ -5855,14 +6128,13 @@ class MillesimeCard extends HTMLElement {
   }
 
   _bindSommelier(box) {
+    this._bindOpenPane(box);
     // Sélecteur de segment
     box.querySelectorAll("#som-mode .seg3-btn").forEach((btn) =>
       btn.addEventListener("click", () => {
         this._somMode = btn.dataset.mode;
         box.querySelectorAll("#som-mode .seg3-btn").forEach(b => b.classList.toggle("active", b === btn));
-        const pa = box.querySelector("#som-pane-audit"), po = box.querySelector("#som-pane-opp");
-        if (pa) pa.style.display = this._somMode === "audit" ? "block" : "none";
-        if (po) po.style.display = this._somMode === "opp" ? "block" : "none";
+        box.querySelectorAll(".som-pane").forEach(p => { p.hidden = p.dataset.pane !== this._somMode; });
       })
     );
 
@@ -6608,7 +6880,7 @@ class MillesimeCard extends HTMLElement {
           <div style="text-align:center;padding:30px 0;color:var(--mm-muted,#555)">
             <div style="font-size:2.46em;margin-bottom:10px">📊</div>
             <div>Aucun historique enregistré.</div>
-            <div style="font-size:0.85em;margin-top:6px">Utilisez "Enregistrer la valeur" pour commencer.</div>
+            <div style="font-size:0.85em;margin-top:6px">La valeur se relève toute seule à chaque changement dans la cave.</div>
           </div>` : `
           <div class="hist-summary">
             <div class="hist-stat">
@@ -6908,7 +7180,6 @@ class MillesimeCard extends HTMLElement {
     this._writeRoot(CARD_CSS + this._fontCSS() + `
       <div class="card${this._bulkMode ? " card--bulk" : ""}">
         ${this._renderHeader(data, wines)}
-        ${this._renderFilters()}
         <div class="cellar">
           ${this._view === "map"
             ? this._renderMapStage()
@@ -6925,7 +7196,7 @@ class MillesimeCard extends HTMLElement {
       </div>`);
     this._bindCardListeners(data, wines);
     this._renderVersionBanner();
-    if (this._view === "3d") this._mount3D(); else this._unmount3D();
+    if (this._view === "3d") this._mount3D(); else { this._openShelf = null; this._unmount3D(); }
   }
 
   // ── Carte et serveur de versions différentes (v7.6.2) ───────────────────────
@@ -6963,67 +7234,136 @@ class MillesimeCard extends HTMLElement {
     });
   }
 
+  // Chiffres de l'en-tête
+  _hdrCounts(data, wines) {
+    const racks = data.cellar?.racks || [];
+    const n = (w) => w.slots?.length || 0;
+    const bottles = wines.reduce((t, w) => t + n(w), 0);
+    const seats = racks.reduce((t, r) => t + this._rackGeom(r).total, 0);
+    return {
+      bottles, racks: racks.length,
+      value: wines.reduce((t, w) => t + (w.price || 0) * n(w), 0),
+      // Bouteilles dans leur fenêtre, ou qui l'ont dépassée
+      ready: wines.reduce((t, w) => t + (["now", "past"].includes(this._apogeeState(w)) ? n(w) : 0), 0),
+      free: Math.max(0, seats - bottles),
+      pending: (data.tasting_log || []).filter((e) => e.pending_review === true).length,
+    };
+  }
+
+  // Une case de l'en-tête (aussi utilisée par l'aperçu de la personnalisation)
+  _hdrTileHTML(key, counts, attrs) {
+    const t = HDR_TILES[key];
+    if (!t) return "";
+    const on = (key === "map" && this._view === "map") || (key === "bulk" && this._bulkMode);
+    const dot = key === "journal" && counts.pending ? `<i class="h2-dot">${counts.pending}</i>` : "";
+    return `<button type="button" class="h2-stat${t.num ? "" : " h2-stat--ico"}${on ? " on" : ""}" ${attrs} title="${esc(t.name)}">
+      <b>${t.num ? t.num(counts) : t.icon}</b><span>${t.label}</span>${dot}</button>`;
+  }
+
+  // v8.0.0 — Ligne 1 : la cave, ses capteurs, le menu ⋯.
+  //          Ligne 2 : trois cases au choix ; ligne 3, sur la même grille : Chercher, Sommelier (que boire / quoi acheter), Ajouter.
   _renderHeader(data, wines) {
-    const total  = wines.reduce((s, w) => s + (w.slots?.length || 0), 0);
-    const value  = wines.reduce((s, w) => s + (w.price || 0) * (w.slots?.length || 0), 0);
-    const nRack = data.cellar?.racks?.length || 0;
-    const pendingTastings = (data.tasting_log || []).filter((e) => e.pending_review === true).length;
-    // v7.1.0 : rangée d'actions refondue — « À ouvrir » remonte de la rangée
-    // capteurs (rouge, icône personnalisable), Sommelier au centre (rouge,
-    // icône personnalisable), « + Casier »/« + Vin » fusionnés en « ➕ Ajouter »
-    // (gris : la couleur est réservée aux fonctions du vin) avec petit menu.
-    const occActive = !!this._occasionFilter;
-    const occTitle = occActive
-      ? `Filtre actif : ${esc((EVENT_TYPES.find(e => e.v === this._occasionFilter) || {}).l || "")}`
-      : "À ouvrir : accords, envies, apogée, occasions";
-    const openBtn = `
-      <button class="btn-rack btn-open-top ${occActive ? "btn-open-top--active" : ""}" id="btn-open-page" title="${occTitle}">
-        ${hdrIconSVG(hdrIconPref("open"))}À ouvrir</button>`;
-    const somBtn = `
-      <button class="btn-rack btn-sommelier" id="btn-sommelier-top" title="Sommelier IA : conseil d'achat &amp; opportunité">
-        ${hdrIconSVG(hdrIconPref("som"))}Sommelier</button>`;
-    const addBtn = `
-      <div class="add-wrap">
-        <button class="btn-rack btn-add" id="btn-add-main" title="Ajouter un vin ou un casier">➕ Ajouter</button>
-        <div class="add-menu" id="add-menu" hidden>
-          <button class="add-mi" id="btn-add-bottle">🍷 Un vin</button>
-          <button class="add-mi" id="btn-add-rack">🗄️ Un casier</button>
-        </div>
-      </div>`;
+    const c = this._hdrCounts(data, wines);
+    const onMap = this._view === "map";
+    const occ = EVENT_TYPES.find((e) => e.v && e.v === this._occasionFilter);
+    const lit = this._selected || this._searchHits || occ;
+    const ico = (d) => `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">${d}</svg>`;
+    const first = onMap
+      ? `<button class="h2-act" data-act="map">${ico('<path d="M14.5 5l-7 7 7 7"/>')}Ma cave</button>`
+      : lit
+      ? `<button class="h2-act h2-act--lit" data-act="clear" title="Afficher de nouveau toutes les bouteilles">${ico('<path d="M6 6l12 12M18 6L6 18"/>')}Tout voir</button>`
+      : `<button class="h2-act" data-act="search" title="Rechercher un vin">${ico('<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/>')}Chercher</button>`;
+    const tx = this._envTexts(), env = [];
+    if (data.cellar?.temp_entity)  env.push(`<button class="h2-env" id="env-temp" data-act="temp" title="Température"><span class="env-value">${esc(tx.temp)}</span></button>`);
+    if (data.cellar?.humid_entity) env.push(`<button class="h2-env" id="env-humid" data-act="humid" title="Hygrométrie"><span class="env-value">${esc(tx.humid)}</span></button>`);
+    const item = (act, icon, label, note = "") => `<button class="h2-mi" data-act="${act}"><span aria-hidden="true">${icon}</span>${label}${note ? `<b>${note}</b>` : ""}</button>`;
+    const hidden = Object.keys(HDR_TILES).filter((k) => HDR_TILES[k].menu && !this._hdrTiles.includes(k) && !(onMap && k === "map"));
+    const pendingHidden = c.pending > 0 && hidden.includes("journal");
 
     return `
       <div class="header">
-        <div class="header-left">
-          <div class="header-glass">${GLASS_SVG}</div>
-          <div class="header-meta">
+        <div class="h2-top">
+          <div class="h2-name"><span class="header-glass">${GLASS_SVG}</span>
             ${(data.cellars?.length || 0) > 1 && !this._config?.cellar_id
               ? `<select class="cellar-select" id="sel-cellar" title="Changer de cave">
-                  ${data.cellars.map(c =>
-                    `<option value="${esc(c.id)}" ${c.id === this._cellarId ? "selected" : ""}>${esc(c.name || "Cave")}</option>`).join("")}
+                  ${data.cellars.map(x =>
+                    `<option value="${esc(x.id)}" ${x.id === this._cellarId ? "selected" : ""}>${esc(x.name || "Cave")}</option>`).join("")}
                 </select>`
-              : `<div class="header-name">${esc(data.cellar?.name || "Millésime")}</div>`}
-            <div class="header-tagline">Cave à vin${(data.cellars?.length || 0) > 1 ? ` · ${data.cellars.length} caves` : ""}</div>
+              : `<div class="header-name">${esc(data.cellar?.name || "Millésime")}</div>`}</div>
+          ${env.length ? `<div class="h2-envs">${env.join("")}</div>` : ""}
+          <div class="add-wrap h2-more">
+            <button class="h2-dots" data-menu="more" aria-label="Plus d'actions" aria-haspopup="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/></svg>
+              ${pendingHidden ? `<i class="h2-dot">${c.pending}</i>` : ""}</button>
+            <div class="add-menu h2-menu" data-menu-of="more" hidden>
+              ${hidden.map((k) => item(k, HDR_TILES[k].icon, HDR_TILES[k].menu, k === "journal" && c.pending ? `${c.pending} à noter` : "")).join("")}
+              ${item("options", "⚙️", "Options")}
+            </div>
           </div>
         </div>
-        <div class="header-right">
-          <div class="header-stats">
-            <div class="stat stat-clickable" id="btn-bottlelist" title="Voir la liste des bouteilles"><span class="stat-value">${total}</span><span class="stat-label">Bouteilles</span></div>
-            <div class="stat stat-clickable" id="btn-racklist" title="Voir la liste des casiers"><span class="stat-value">${nRack}</span><span class="stat-label">Casiers</span></div>
-            <div class="stat stat-clickable" id="btn-history" title="Évolution de la valeur de la cave">
-              <span class="stat-value">${value > 0 ? Math.round(value) + "€" : "—"}</span><span class="stat-label">Valeur</span>
+        ${this._hdrTiles.some(Boolean) ? `<div class="h2-row h2-stats">${this._hdrTiles.map((k) => this._hdrTileHTML(k, c, `data-act="${k}"`) || "<i></i>").join("")}</div>` : ""}
+        <div class="h2-row h2-acts">
+          ${first}
+          <button class="h2-act h2-act--wine" data-act="sommelier" title="${occ ? `Occasion affichée : ${esc(occ.l)}` : "Que boire, quoi acheter"}">${hdrIconSVG(this._hdrIcon)}Sommelier</button>
+          <div class="add-wrap">
+            <button class="h2-act" data-menu="add" aria-haspopup="true" title="Ajouter un vin ou un casier">${ico('<path d="M12 5v14M5 12h14"/>')}Ajouter</button>
+            <div class="add-menu" data-menu-of="add" hidden>
+              ${item("add-bottle", "🍷", "Un vin")}
+              ${item("add-rack", "🗄️", "Un casier")}
             </div>
-            <button class="btn-icon btn-map-top${this._view === "map" ? " on" : ""}" id="btn-map" title="Carte des vins" aria-label="Carte des vins">🌍</button>
-            <button class="btn-icon btn-options-top" id="btn-options" title="Options" aria-label="Options">⚙️</button>
-          </div>
-          <div class="header-actions">
-            ${openBtn}
-            ${somBtn}
-            ${addBtn}
-            <button class="btn-icon btn-journal-top" id="btn-journal" title="${pendingTastings > 0 ? `Journal (${pendingTastings} bouteille${pendingTastings > 1 ? "s" : ""} à noter)` : "Journal (dégustations, ventes, cadeaux)"}">📓${pendingTastings > 0 ? `<span class="journal-pending-dot">${pendingTastings}</span>` : ""}</button>
           </div>
         </div>
       </div>
       <div id="refresh-progress-zone"></div>`;
+  }
+
+  // Toutes les actions de l'en-tête (cases, boutons et menus) passent par ici
+  _headerAct(act) {
+    const cellar = this._data?.cellar || {};
+    switch (act) {
+      case "bottles": return this._openModal("bottlelist");
+      case "racks":
+      case "free":    return this._openModal("racklist");
+      case "value":   return this._openModal("history");
+      case "ready":   this._somMode = "open"; this._filterTab = "apogee"; return this._openModal("sommelier");
+      case "journal": return this._openModal("journal");
+      case "map":     return this._toggleMap();
+      case "bulk":
+        if (this._view === "map") this._toggleMap();
+        this._openShelf = null;          // on choisit dans toute la cave, clayettes fermées
+        this._toggleBulkMode();
+        return this._render();
+      case "temp":    return this._openModal("envhistory", { entity: cellar.temp_entity, kind: "temperature" });
+      case "humid":   return this._openModal("envhistory", { entity: cellar.humid_entity, kind: "humidity" });
+      case "options":
+      case "sommelier": return this._openModal(act);
+      case "clear":   return this._clearHighlight();
+      case "search":
+        this._openModal("search");
+        // Dans le geste même : iOS n'ouvre le clavier que si le focus suit le toucher
+        this._modal?.querySelector("#gsearch-query")?.focus();
+        return;
+      case "add-rack":  return this._openModal("rack");
+      case "add-bottle":
+        if (!cellar.racks?.length) return this._showToast("error", "Créez d'abord un casier !");
+        return this._openModal("bottle");
+    }
+  }
+
+  // Carte des vins : bascule, et revient à la vue d'où l'on vient.
+  // Non mémorisée dans localStorage : c'est une exploration, pas un mode
+  // d'affichage quotidien — on retrouve sa cave au rechargement.
+  _toggleMap() {
+    if (this._view === "map") {
+      this._view = this._viewBeforeMap || "2d";
+    } else {
+      if (this._bulkMode) this._toggleBulkMode(false);
+      this._viewBeforeMap = this._view;
+      this._view = "map";
+      this._mapLevel = "world";
+      this._mapEnsureGeo();
+    }
+    this._render();
   }
 
   // ── Fenêtre Options (modal dédié, remplace l'ancien menu repliable) ──
@@ -7050,7 +7390,7 @@ class MillesimeCard extends HTMLElement {
           </button>
           <button class="mm-opt-item" id="btn-custom">
             <span class="mm-opt-emoji">🎨</span>
-            <span class="mm-opt-txt"><b>Personnalisation</b><small>Icônes des boutons « À ouvrir » et « Sommelier »</small></span>
+            <span class="mm-opt-txt"><b>Personnalisation</b><small>Les 3 cases de l'en-tête et l'icône du Sommelier</small></span>
           </button>
           <button class="mm-opt-item" id="btn-racks">
             <span class="mm-opt-emoji">🗄️</span>
@@ -7088,6 +7428,12 @@ class MillesimeCard extends HTMLElement {
               </div>
               <input type="range" id="opt-gap-range" min="60" max="180" step="5" value="${this._shelfGapPct()}" aria-label="Espacement des clayettes">
               <small class="opt-gap-hint">Appliqué en direct · mémorisé sur cet appareil</small>
+              <div class="opt-gap-head opt-anim-head"><span>↔️ Clayettes coulissantes</span></div>
+              <div class="seg3" id="seg-shelfanim" role="group" aria-label="Clayettes coulissantes">
+                ${[["slow", "Lentes"], ["fast", "Rapides"], ["off", "Désactivées"]].map(([v, lbl]) =>
+                  `<button type="button" class="seg3-btn ${this._shelfAnim === v ? "active" : ""}" data-mode="${v}"><span class="seg3-lbl">${lbl}</span></button>`).join("")}
+              </div>
+              <small class="opt-gap-hint">Touchez une clayette ou une bouteille : elle avance vers vous · mémorisé sur cet appareil</small>
             </div>
           </div>
           <div class="mm-opt-item mm-opt-static">
@@ -7128,7 +7474,7 @@ class MillesimeCard extends HTMLElement {
             </div>
           </div>
           <div class="mm-opt-tokens" id="opt-tokens">Consommation IA du jour : chargement…</div>
-          <div class="mm-opt-version" id="opt-version">Millésime ${esc(MILLESIME_CARD_VERSION)}${
+          <div class="mm-opt-version">Millésime ${esc(MILLESIME_CARD_VERSION)}${
             this._serverVersion && this._serverVersion !== MILLESIME_CARD_VERSION
               ? ` · serveur ${esc(this._serverVersion)}` : this._serverVersion === null ? " · serveur à redémarrer" : ""}</div>
         </div>
@@ -7145,42 +7491,67 @@ class MillesimeCard extends HTMLElement {
     return this._shelfGap;
   }
 
-  // ── Personnalisation (v7.1.0) : choix des icônes des boutons du header ─────
+  // ── Personnalisation (v8.0.0) : les 3 cases de l'en-tête et l'icône du Sommelier ──
   _customHTML() {
-    const row = (kind, title) => `
-      <div class="ico-grp">${title}</div>
-      <div class="ico-choices" data-kind="${kind}">
-        ${HDR_ICON_SETS[kind].map(([name, lbl]) => `
-          <button type="button" class="ico-choice ${hdrIconPref(kind) === name ? "sel" : ""}" data-ico="${name}">
-            <span class="ico-check">✓</span>
-            ${hdrIconSVG(name, 27)}
-            <span class="ico-lbl">${lbl}</span>
-          </button>`).join("")}
-      </div>`;
     return `
       <div class="mm-header">
-        <span class="mm-title">🎨 Personnalisation</span>
+        <span class="mm-title">Personnalisation</span>
         <button class="mm-close" data-close>✕</button>
       </div>
       <div class="mm-body">
-        <div class="occ-hint">Choisissez l'icône de chaque bouton — appliquée en direct, mémorisée sur cet appareil.</div>
-        ${row("open", "🍾 Icône du bouton « À ouvrir »")}
-        ${row("som", "🤵 Icône du bouton « Sommelier »")}
-        <div class="mm-hint">Icônes : game-icons.net (Delapouite &amp; Lorc), licence CC BY 3.0.</div>
+        <div class="cz-l">Les 3 cases de l'en-tête</div>
+        <div class="cz-hint">Touchez une case, puis ce que vous voulez y mettre.</div>
+        <div class="cz-slots" id="cz-slots"></div>
+        <div class="cz-grid" id="cz-grid"></div>
+        <div class="cz-hint">Ce que vous n'affichez pas reste dans le menu ⋯.</div>
+        <div class="cz-l">L'icône du Sommelier</div>
+        <div class="ico-choices" id="cz-icons">
+          ${HDR_ICONS.map(([name, lbl]) => `
+            <button type="button" class="ico-choice ${this._hdrIcon === name ? "sel" : ""}" data-ico="${name}">
+              <span class="ico-check">✓</span>${hdrIconSVG(name, 27)}<span class="ico-lbl">${lbl}</span></button>`).join("")}
+        </div>
+        <div class="cz-hint">Mémorisé pour votre compte Home Assistant, sur tous vos appareils. Icônes : game-icons.net (Delapouite &amp; Lorc), licence CC BY 3.0.</div>
       </div>`;
   }
 
   _bindCustomModal(box) {
-    box.querySelectorAll(".ico-choices").forEach((grp) => {
-      const kind = grp.dataset.kind;
-      grp.querySelectorAll(".ico-choice").forEach((btn) =>
-        btn.addEventListener("click", () => {
-          try { localStorage.setItem(`millesime-ico-${kind}`, btn.dataset.ico); } catch (e) {}
-          grp.querySelectorAll(".ico-choice").forEach(b => b.classList.toggle("sel", b === btn));
-          this._render();   // le header derrière la fenêtre change d'icône immédiatement
-        })
-      );
+    const slots = box.querySelector("#cz-slots"), grid = box.querySelector("#cz-grid");
+    let cur = 0;                                          // case en cours de réglage
+    const counts = this._hdrCounts(this._data || DEFAULT_DATA(), this._data?.wines || []);
+    const save = (patch) => {
+      this._setHeaderLocal(patch);                        // la carte change derrière la fenêtre
+      this._saveUserPrefs({ header: { tiles: this._hdrTiles, icon: this._hdrIcon } });
+    };
+    const paint = () => {
+      slots.innerHTML = this._hdrTiles.map((k, i) => {
+        const at = `data-slot="${i}" aria-pressed="${i === cur}"`;
+        return this._hdrTileHTML(k, counts, at) || `<button type="button" class="h2-stat" ${at} title="Case vide"><b>—</b><span>vide</span></button>`;
+      }).join("");
+      const used = this._hdrTiles;
+      grid.innerHTML = [...Object.keys(HDR_TILES), ""].map((k) => {
+        const at = k ? used.indexOf(k) : -1, t = HDR_TILES[k];
+        const sel = used[cur] === k;
+        return `<button type="button" class="cz-opt ${sel ? "sel" : ""}" data-key="${k}">
+          <span aria-hidden="true">${t ? t.icon : "∅"}</span>${t ? t.name : "Rien"}${at >= 0 ? `<b>${at + 1}</b>` : ""}</button>`;
+      }).join("");
+    };
+    slots.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-slot]"); if (!b) return;
+      cur = +b.dataset.slot; paint();
     });
+    grid.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-key]"); if (!b) return;
+      const k = b.dataset.key, tiles = [...this._hdrTiles], at = k ? tiles.indexOf(k) : -1;
+      if (at >= 0) tiles[at] = tiles[cur];                // déjà affichée ailleurs : on échange
+      tiles[cur] = k;
+      save({ tiles }); paint();
+    });
+    box.querySelector("#cz-icons").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-ico]"); if (!b) return;
+      save({ icon: b.dataset.ico });
+      box.querySelectorAll(".ico-choice").forEach(x => x.classList.toggle("sel", x === b));
+    });
+    paint();
   }
 
   _bindOptionsModal(box) {
@@ -7208,6 +7579,15 @@ class MillesimeCard extends HTMLElement {
       try { localStorage.setItem("millesime-shelf-gap", String(this._shelfGap)); } catch (err) {}
       if (this._view === "3d") this._render();
     });
+    box.querySelectorAll("#seg-shelfanim .seg3-btn").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        if (this._shelfAnim === btn.dataset.mode) return;
+        this._shelfAnim = btn.dataset.mode;
+        this._openShelf = null;
+        try { localStorage.setItem("millesime-shelf-anim", this._shelfAnim); } catch (e) {}
+        box.querySelectorAll("#seg-shelfanim .seg3-btn").forEach(b => b.classList.toggle("active", b === btn));
+        this._render();
+      }));
     box.querySelectorAll("#seg-aromamode .seg3-btn").forEach((btn) =>
       btn.addEventListener("click", () => {
         this._aromaMode = btn.dataset.mode;
@@ -7217,7 +7597,6 @@ class MillesimeCard extends HTMLElement {
     );
     box.querySelectorAll("#seg-racklock .seg3-btn").forEach((btn) =>
       btn.addEventListener("click", () => {
-        this._rackLockTouched = true;
         this._rackLock = btn.dataset.mode === "on";
         try { localStorage.setItem("millesime-rack-lock", this._rackLock ? "1" : "0"); } catch (err) {}
         this._saveUserPrefs({ rack_lock: this._rackLock });   // v7.6.1 : suit le compte HA
@@ -7321,10 +7700,6 @@ class MillesimeCard extends HTMLElement {
   // seul chemin qui garantit l'appareil photo. L'API n'existe qu'en contexte
   // sécurisé (HTTPS / app compagnon en URL externe / localhost) : en HTTP
   // local, on prévient explicitement l'utilisateur avant le repli galerie.
-  _cameraSupported() {
-    return !!navigator.mediaDevices?.getUserMedia;
-  }
-
   // Explique POURQUOI la galerie risque de s'ouvrir à la place de l'appareil
   // photo (appelé juste avant le repli sur l'input statique).
   // v7.1.8 : formulation revue — plusieurs utilisateurs ont pris ce message pour
@@ -7649,11 +8024,6 @@ class MillesimeCard extends HTMLElement {
   _featureKey(f) {
     if (f.a2 && /^[A-Z]{2}$/.test(f.a2)) return f.a2;
     return f.id || this._countryNorm(f.en || f.fr);
-  }
-
-  _countryFeature(name) {
-    const k = this._countryNorm(name);
-    return k ? (this._mapIndex()[k] || null) : null;
   }
 
   // Un pays de la cave : ce qu'on y possède, ce qu'on y a bu, ses domaines.
@@ -8357,29 +8727,11 @@ class MillesimeCard extends HTMLElement {
   _updateEnvTiles() {
     const r = this.shadowRoot;
     const t = r?.querySelector("#env-temp .env-value"), h = r?.querySelector("#env-humid .env-value");
-    if (!t || !h) return false;
+    if (!t && !h) return false;
     const tx = this._envTexts();
-    if (t.textContent !== tx.temp) t.textContent = tx.temp;
-    if (h.textContent !== tx.humid) h.textContent = tx.humid;
+    if (t && t.textContent !== tx.temp) t.textContent = tx.temp;
+    if (h && h.textContent !== tx.humid) h.textContent = tx.humid;
     return true;
-  }
-
-  _renderFilters() {
-    const cellar = this._data?.cellar || {};
-    const tx = this._envTexts();
-    return `
-      <div class="env-row">
-        <div class="env-box ${cellar.temp_entity ? "env-clickable" : "env-empty"}" id="env-temp" title="Température">
-          <span class="env-value">${esc(tx.temp)}</span>
-        </div>
-        <div class="env-box ${cellar.humid_entity ? "env-clickable" : "env-empty"}" id="env-humid" title="Hygrométrie">
-          <span class="env-value">${esc(tx.humid)}</span>
-        </div>
-        <button type="button" class="env-box env-clickable env-bulk-btn ${this._bulkMode ? "env-bulk-btn--active" : ""}"
-          id="btn-bulk-mode" title="Sélection multiple : déplacer, vendre, offrir ou retirer plusieurs bouteilles">
-          <span class="env-value">☑️ <span class="env-bulk-lbl">Sélection</span></span>
-        </button>
-      </div>`;
   }
 
   // ── Mode sélection multiple sur la vue cave ──────────────────────────────
@@ -8477,7 +8829,7 @@ class MillesimeCard extends HTMLElement {
       this.shadowRoot?.querySelectorAll(".dot--bulk").forEach((d) => d.classList.remove("dot--bulk"));
     }
     this.shadowRoot?.querySelector(".card")?.classList.toggle("card--bulk", this._bulkMode);
-    this.shadowRoot?.getElementById("btn-bulk-mode")?.classList.toggle("env-bulk-btn--active", this._bulkMode);
+    this.shadowRoot?.querySelector('.h2-stat[data-act="bulk"]')?.classList.toggle("on", this._bulkMode);
     this._three?.syncBulk?.();
     this._updateBulkBar();
   }
@@ -8497,40 +8849,26 @@ class MillesimeCard extends HTMLElement {
   }
 
   // Page "À ouvrir" : 4 onglets depuis v7.0.1 (Accords, Envie de…, Apogée, Occasions)
-  _openPageHTML() {
-    const tab = this._filterTab || "occasions";
+  // Section « À ouvrir » de la fenêtre Sommelier : que boire, parmi ce que j'ai
+  _openPaneHTML() {
+    const tab = this._filterTab;
     const occBtns = EVENT_TYPES.filter(e => e.v).map(e =>
       `<button class="occ-btn ${this._occasionFilter === e.v ? "active" : ""}" data-occ="${e.v}">${e.emoji} ${e.l}</button>`
     ).join("");
+    const TABS = [["accords", "🍽️", "Accords"], ["envie", "🍷", "Envie de…"], ["apogee", "🕐", "Apogée"], ["occasions", "🥂", "Occasions"]];
+    const panel = (k, html) => `<div class="sub-panel ${tab === k ? "active" : ""}" data-panel="${k}">${html}</div>`;
     return `
-      <div class="mm-header">
-        <span class="mm-title">🍷 À ouvrir</span>
-        <button class="mm-close" data-close>✕</button>
-      </div>
-      <div class="mm-body">
-        <div class="sub-tabs">
-          <button class="sub-tab ${tab === "accords" ? "active" : ""}" data-tab="accords">🍽️ Accords</button>
-          <button class="sub-tab ${tab === "envie" ? "active" : ""}" data-tab="envie">🍷 Envie de…</button>
-          <button class="sub-tab ${tab === "apogee" ? "active" : ""}" data-tab="apogee">🕐 Apogée</button>
-          <button class="sub-tab ${tab === "occasions" ? "active" : ""}" data-tab="occasions">🥂 Occasions</button>
-        </div>
-        <div class="sub-panel ${tab === "accords" ? "active" : ""}" data-panel="accords">
-          ${this._accordsHTML()}
-        </div>
-        <div class="sub-panel ${tab === "envie" ? "active" : ""}" data-panel="envie">
-          ${this._envieHTML()}
-        </div>
-        <div class="sub-panel ${tab === "apogee" ? "active" : ""}" data-panel="apogee">
-          ${this._apogeeHTML()}
-        </div>
-        <div class="sub-panel ${tab === "occasions" ? "active" : ""}" data-panel="occasions">
-          <div class="occ-hint">Choisissez une occasion : la fenêtre se ferme et les bouteilles concernées s'affichent en surbrillance dans la cave.</div>
-          <div class="occ-btns">
-            <button class="occ-btn ${!this._occasionFilter ? "active" : ""}" data-occ="">Tout afficher</button>
-            ${occBtns}
-          </div>
-        </div>
-      </div>`;
+      <div class="sub-tabs">${TABS.map(([k, i, l]) =>
+        `<button class="sub-tab ${tab === k ? "active" : ""}" data-tab="${k}">${i} ${l}</button>`).join("")}</div>
+      ${panel("accords", this._accordsHTML())}
+      ${panel("envie", this._envieHTML())}
+      ${panel("apogee", this._apogeeHTML())}
+      ${panel("occasions", `
+        <div class="occ-hint">Choisissez une occasion : la fenêtre se ferme et les bouteilles concernées s'affichent en surbrillance dans la cave.</div>
+        <div class="occ-btns">
+          <button class="occ-btn ${!this._occasionFilter ? "active" : ""}" data-occ="">Tout afficher</button>
+          ${occBtns}
+        </div>`)}`;
   }
 
   // ── APOGÉE : état d'une bouteille selon ses dates et l'année courante ──
@@ -9390,7 +9728,7 @@ class MillesimeCard extends HTMLElement {
     });
   }
 
-  _bindOpenPage(box) {
+  _bindOpenPane(box) {
     box.querySelectorAll(".sub-tab").forEach((t) =>
       t.addEventListener("click", () => {
         this._filterTab = t.dataset.tab;
@@ -9408,6 +9746,8 @@ class MillesimeCard extends HTMLElement {
     box.querySelectorAll('[data-panel="occasions"] .occ-btn').forEach((b) =>
       b.addEventListener("click", () => {
         this._occasionFilter = b.dataset.occ || "";
+        this._selected = null; this._searchHits = null;   // une seule mise en évidence à la fois
+        this._openShelf = null;
         this._closeModal();
         this._render();
         if (this._occasionFilter) {
@@ -9423,7 +9763,7 @@ class MillesimeCard extends HTMLElement {
       <div class="empty-state">
         <div class="empty-glass">${GLASS_SVG}</div>
         <div class="empty-title">Cave vide</div>
-        <div class="empty-sub">Cliquez sur "+ Casier" pour commencer</div>
+        <div class="empty-sub">Touchez « Ajouter », puis « Un casier », pour commencer</div>
       </div>`;
   }
 
@@ -9463,7 +9803,7 @@ class MillesimeCard extends HTMLElement {
       const filteredEvent = this._filterEvent !== "all" && wine && (wine.event || "") !== this._filterEvent;
       const filteredOcc   = this._occasionFilter && wine && (wine.event || "") !== this._occasionFilter;
       // Vin sélectionné dans la liste : grise toutes les AUTRES bouteilles (comme les occasions)
-      const filteredSel   = this._selected && wine && wine.id !== this._selected;
+      const filteredSel   = wine && ((this._selected && wine.id !== this._selected) || (this._searchHits && !this._searchHits.has(wine.id)));
       const filtered = filteredType || filteredEvent || filteredOcc || filteredSel;
       const wt  = wine ? WINE_TYPES[wine.type] || WINE_TYPES.red : null;
       const sel = wine && wine.id === this._selected;
@@ -9557,6 +9897,7 @@ class MillesimeCard extends HTMLElement {
             (this._filter !== "all" && wine.type !== this._filter) ||
             (this._filterEvent !== "all" && (wine.event || "") !== this._filterEvent) ||
             (this._occasionFilter && (wine.event || "") !== this._occasionFilter) ||
+            (this._searchHits && !this._searchHits.has(wine.id)) ||
             (this._selected && wine.id !== this._selected));
           const selected = wine && wine.id === this._selected;
           const bulk = !!(wine && this._bulkMode && this._bulkSel?.has(this._bulkKey(rack.id, i)));
@@ -9687,6 +10028,7 @@ class MillesimeCard extends HTMLElement {
   _unmount3D() {
     const t = this._three;
     if (!t) return;
+    if (t.shelfAnim) t.shelfAnim.state.gone = true;   // arrête l'animation en cours
     try {
       t.ro?.disconnect();
       window.removeEventListener("orientationchange", t.onOrient);
@@ -9835,6 +10177,22 @@ class MillesimeCard extends HTMLElement {
     // cotes d'accessoires ci-dessous sont issues des tables MILLIMÉTRIQUES
     // réelles (converties via K_MM) : capsule sur la bague, bouchon dans le
     // goulot, collerette sur le col, étiquette sur le fût droit.
+    // v8.0.0 — Le vin occupe l'intérieur du verre (paroi ~7 % du rayon), posé
+    // au-dessus du culot et rempli jusque sous la capsule, qui cache l'air du col.
+    const wineProfile = (kind, o) => {
+      const P = BOTTLE_PROFILES[kind] || BOTTLE_PROFILES.bordeaux;
+      const fillY = (o.capPts ? o.capPts[0][1] : o.capY - o.capH / 2) - K_MM;
+      const pts = [];
+      for (let i = 0; i < P.length; i++) {
+        const [r, y] = P[i];
+        if (y <= fillY) { pts.push([r * 0.93, y + (y < 45 * K_MM ? 5 * K_MM : 0)]); continue; }
+        const [r0, y0] = P[i - 1];
+        pts.push([(r0 + (r - r0) * (fillY - y0) / (y - y0)) * 0.93, fillY]);
+        break;
+      }
+      pts.push([0, fillY]);
+      return pts.map(([r, y]) => new THREE.Vector2(r, y));
+    };
     const mkSet = (kind, o) => {
       const meta = BOTTLE_METAS[kind] || BOTTLE_METAS.bordeaux;
       const xf = (g) => { g.rotateX(Math.PI / 2); g.translate(0, meta.r, -meta.half); return g; };
@@ -9847,9 +10205,8 @@ class MillesimeCard extends HTMLElement {
         // v7.6.2 — 32 segments au lieu de 48 : le corps faisait 89 % des
         // triangles de la scène, pour un écart à l'écran sous le seuil visible.
         body:   xf(new THREE.LatheGeometry(this._bottleProfile(THREE, kind), 32)),
-        // Le vin vu à travers le verre teinté : même profil, plus grossier
-        // (il n'a pas de reflet propre, ses facettes ne se voient pas).
-        bodyIn: xf(new THREE.LatheGeometry(this._bottleProfile(THREE, kind), 20)),
+        // Le vin : volume intérieur, visible dans les verres clairs seulement
+        bodyIn: xf(new THREE.LatheGeometry(wineProfile(kind, o), 24)),
         cap:    o.capPts
           ? xf(new THREE.LatheGeometry(o.capPts.map(([r, y]) => new THREE.Vector2(r, y)), 24))
           : xf(new THREE.CylinderGeometry(o.capR, o.capR2 || o.capR, o.capH, 24).translate(0, o.capY, 0)),
@@ -9861,6 +10218,13 @@ class MillesimeCard extends HTMLElement {
         collar: xf(new THREE.CylinderGeometry(o.colR, o.colR2 || o.colR, o.colH, 24, 1, true).translate(0, o.colY, 0)),
         label:  xf(new THREE.CylinderGeometry(meta.r + 0.01, meta.r + 0.01, o.labelH, 32, 1, true, Math.PI - 1.05, 2.1).translate(0, o.labelY, 0)),
       };
+      if (!o.capPts) {
+        // Ourlet en bas de jupe de la capsule, fusionné : aucun objet en plus
+        const hem = new THREE.TorusGeometry((o.capR2 || o.capR) + 0.004, 0.009, 8, 32);
+        hem.rotateX(Math.PI / 2);
+        hem.translate(0, o.capY - o.capH / 2 + 0.01, 0);
+        set.cap = mmMergeGeos(THREE, [set.cap, xf(hem)]);
+      }
       if (o.muselet) {
         // Muselet recalé sur les cotes réelles : ceinture sur la bague, brins
         // jusqu'au bord de la plaque, plaque bombée + sertissage sur la tête
@@ -9897,7 +10261,7 @@ class MillesimeCard extends HTMLElement {
     // Cotes d'accessoires par forme — millimètres réels convertis (K_MM) :
     // capsule couvrant la bague, bouchon affleurant, collerette décorative,
     // étiquette centrée sur le fût cylindrique de CHAQUE silhouette.
-    const setBordeaux  = mkSet("bordeaux",  { capR: 0.167, capR2: 0.165, capH: 0.542, capY: 3.119, corkR: 0.136, corkH: 0.136, corkY: 3.333, colR: 0.181,   colH: 0.203, colY: 2.768, labelH: 1.073, labelY: 1.158 });
+    const setBordeaux  = mkSet("bordeaux",  { capR: 0.167, capR2: 0.165, capH: 0.542, capY: 3.119, corkR: 0.136, corkH: 0.136, corkY: 3.301, colR: 0.181,   colH: 0.203, colY: 2.768, labelH: 1.073, labelY: 1.158 });
     const setLoire     = mkSet("loire",     { capR: 0.185, capR2: 0.168, capH: 0.328, capY: 3.35, corkR: 0.132, corkH: 0.136, corkY: 3.424, colR: 0.175, colH: 0.203, colY: 3.062, labelH: 1.073, labelY: 1.102 });
     const setFlute     = mkSet("flute",     { capR: 0.176, capR2: 0.16, capH: 0.328, capY: 3.915, corkR: 0.13, corkH: 0.136, corkY: 3.989, colR: 0.168, colH: 0.203, colY: 3.627, labelH: 0.96, labelY: 0.989 });
     const setRose      = mkSet("rose",      { capR: 0.18, capR2: 0.163, capH: 0.35, capY: 3.226, corkR: 0.13, corkH: 0.136, corkY: 3.311, colR: 0.169,   colH: 0.203, colY: 2.881, labelH: 1.017, labelY: 1.051 });
@@ -9965,14 +10329,17 @@ class MillesimeCard extends HTMLElement {
     const contactSpots = [];   // v7.6.2 : une ombre de contact par bouteille, fusionnées
 
     // ── Matériaux par type de vin ──
-    // TOUTES les bouteilles sont en verre transparent (le vin, à la couleur du
-    // type, est visible au travers) — seuls les PROFILS diffèrent selon le type.
-    // Teintes du verre : rouge → vert clair, blanc → brun clair (feuille morte),
-    // effervescent → vert foncé champenois, rosé → clair, liquoreux → ambré doux
+    // v8.0.0 — Deux familles de verre, comme en vrai :
+    //  · sombre (rouge, effervescent) : opaque et réfléchissant, on ne voit pas à
+    //    travers une bouteille de bordeaux dans une cave ;
+    //  · clair (blanc, rosé, liquoreux) : fine pellicule de reflets, et c'est la
+    //    robe du vin qu'on voit. Sans auto-éclairage : il donnait un aspect laiteux.
+    // Pas de `transmission` (réfraction réelle) : elle redessine toute la scène dans
+    // un tampon de la taille du canevas, trop lourd sur téléphone pour une grande cave.
+    // Teinte des bouteilles estompées
     const GLASS_3D = { red: 0x3E5C4A, white: 0xE4DDB0, rose: 0xF0E6DC, sparkling: 0x2F4A26, dessert: 0xF2EEE0 };
-    // Environnement de réflexion réservé aux MÉTAUX (envMap par matériau, pas
-    // scene.environment) : les capsules/plaques/muselets ont de vrais reflets,
-    // sans rien changer au rendu du verre, du vin, du bois ni à l'éclairage
+    // Environnement de réflexion des muselets et des plaques (envMap par matériau,
+    // pas scene.environment : le bois et l'éclairage n'y sont pas soumis)
     const envCv = document.createElement("canvas");
     envCv.width = 256;
     envCv.height = 128;
@@ -10006,40 +10373,49 @@ class MillesimeCard extends HTMLElement {
     const fluteTex = new THREE.CanvasTexture(fluteCv);
     fluteTex.wrapS = fluteTex.wrapT = THREE.RepeatWrapping;
 
+    // Environnement « cave » du verre, du vin et des capsules : intérieur sombre,
+    // bandeau LED au plafond (une barre : un anneau dessinait un « 8 » sur
+    // l'épaule), reflets latéraux doux
+    const caveCv = document.createElement("canvas");
+    caveCv.width = 512; caveCv.height = 256;
+    const cx2 = caveCv.getContext("2d");
+    const caveGrad = cx2.createLinearGradient(0, 0, 0, 256);
+    caveGrad.addColorStop(0, "#3a332b"); caveGrad.addColorStop(0.45, "#17130f"); caveGrad.addColorStop(1, "#060504");
+    cx2.fillStyle = caveGrad; cx2.fillRect(0, 0, 512, 256);
+    cx2.fillStyle = "#fff6e6"; cx2.fillRect(200, 22, 112, 9);
+    cx2.fillStyle = "rgba(255,240,215,0.45)"; cx2.fillRect(190, 33, 132, 5);
+    for (const cx of [80, 314]) {
+      const lg = cx2.createLinearGradient(cx - 40, 0, cx + 40, 0);
+      lg.addColorStop(0, "rgba(233,216,188,0)"); lg.addColorStop(0.5, "rgba(233,216,188,0.35)"); lg.addColorStop(1, "rgba(233,216,188,0)");
+      cx2.fillStyle = lg; cx2.fillRect(cx - 40, 50, 80, 120);
+    }
+    const caveEnv = new THREE.CanvasTexture(caveCv);
+    caveEnv.mapping = THREE.EquirectangularReflectionMapping;
+    caveEnv.colorSpace = THREE.SRGBColorSpace;
+
+    const DARK_GLASS  = { red: 0x14221a, sparkling: 0x22401f };
+    const CLEAR_GLASS = { white: [0xdfe8dc, 0.10], rose: [0xf1ebe5, 0.09], dessert: [0xe6e2cf, 0.10] };
+    const CLEAR_WINE  = { white: 0xDCC04A, rose: 0xE2877E, dessert: 0xC98A1E };
+    // Repère de couleur porté par la capsule (feuille métallique teintée)
+    const CAP_3D = { red: 0x6b1424, white: 0xCFC6A2, rose: 0xD996A4, sparkling: 0x24492f, dessert: 0xC8962F };
     const mats = {}, capMats = {}, fadedMats = {}, wineInMats = {};
-    for (const [k, t] of Object.entries(WINE_TYPES)) {
-      // Le verre FILTRE la robe (multiplicatif, comme en 2D) : la teinte est
-      // pré-multipliée dans la couleur du vin selon la force du voile. Le calque
-      // de verre ne sert plus qu'aux reflets (alpha faible) — un alpha fort ne
-      // fait que moyenner les couleurs et délave tout en pastel.
-      const voile = GLASS_VOILE[k] ?? 0.42;
-      const filt = new THREE.Color(GLASS_3D[k] || 0xE7E2D4).lerp(new THREE.Color(0xffffff), 1 - voile);
-      mats[k] = new THREE.MeshPhysicalMaterial({
-        color: GLASS_3D[k] || 0xE7E2D4, roughness: 0.06, metalness: 0,
-        transparent: true, opacity: k === "sparkling" ? 0.42 : 0.22,
-        clearcoat: 1, clearcoatRoughness: 0.08,
-      });
-      // Translucidité par robe : partagée avec la 2D via WINE_OPACITY.
-      // Légère émissivité = lumière transmise par le verre (les robes claires
-      // paraissent lumineuses, pas ternies par l'ombre de la scène)
-      const wineCol = new THREE.Color(WINE_IN[k] || t.color).multiply(filt);
-      wineInMats[k] = new THREE.MeshStandardMaterial({
-        color: wineCol,
-        emissive: wineCol.clone().multiplyScalar(k === "red" ? 0.06 : k === "white" ? 0.30 : 0.22),
-        roughness: 0.35, metalness: 0,
-        transparent: true, opacity: WINE_OPACITY[k] ?? 0.88,
-      });
-      fadedMats[k] = mats[k].clone();
-      fadedMats[k].transparent = true;
-      fadedMats[k].opacity = 0.13;
-      // Feuille métallisée vernie : metalness modéré + clearcoat, sinon un métal
-      // pur sans envMap rend un aplat sombre sans aucun modelé
-      capMats[k] = new THREE.MeshPhysicalMaterial({
-        color: this._shade(t.color, 18), roughness: 0.3, metalness: 0.55,
-        clearcoat: 0.85, clearcoatRoughness: 0.25,
-        bumpMap: fluteTex, bumpScale: k === "sparkling" ? 0.035 : 0.012,
-        envMap: metalEnv, envMapIntensity: 0.9,
-      });
+    for (const k of Object.keys(WINE_TYPES)) {
+      if (DARK_GLASS[k]) {
+        mats[k] = new THREE.MeshPhysicalMaterial({ color: DARK_GLASS[k], roughness: 0.06, metalness: 0,
+          clearcoatRoughness: 0.04, envMap: caveEnv, envMapIntensity: 1.6 });
+      } else {
+        const [glass, opacity] = CLEAR_GLASS[k] || CLEAR_GLASS.white;
+        mats[k] = new THREE.MeshPhysicalMaterial({ color: glass, transparent: true, opacity, roughness: 0.09, metalness: 0,
+          envMap: caveEnv, envMapIntensity: 1.6 });
+        wineInMats[k] = new THREE.MeshPhysicalMaterial({ color: CLEAR_WINE[k] || CLEAR_WINE.white, roughness: 0.05, metalness: 0,
+          clearcoat: 0.4, envMap: caveEnv, envMapIntensity: 0.9, transparent: true, opacity: 0.55, depthWrite: false });
+      }
+      // Bouteille estompée (filtre, recherche, vin localisé)
+      fadedMats[k] = new THREE.MeshPhysicalMaterial({ color: GLASS_3D[k] || 0xE7E2D4, roughness: 0.06, metalness: 0,
+        transparent: true, opacity: 0.13, clearcoat: 1, clearcoatRoughness: 0.08 });
+      capMats[k] = new THREE.MeshPhysicalMaterial({ color: CAP_3D[k] || CAP_3D.red, metalness: 0.75, roughness: 0.32,
+        clearcoat: 0.6, clearcoatRoughness: 0.2, bumpMap: fluteTex, bumpScale: k === "sparkling" ? 0.035 : 0.01,
+        envMap: caveEnv, envMapIntensity: 1.25 });
     }
     // Liège moucheté (grain + lenticelles) : texture canvas partagée par tous les bouchons
     const corkCv = document.createElement("canvas");
@@ -10112,6 +10488,8 @@ class MillesimeCard extends HTMLElement {
       map: decalTex, transparent: true, roughness: 0.55, metalness: 0.25,
     });
     const labelMat = new THREE.MeshStandardMaterial({ color: 0xEFE6D0, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
+    // Collerette : face avant seule, sinon son envers se voyait à travers le verre clair
+    const collarMat = Object.assign(labelMat.clone(), { side: THREE.FrontSide });
 
     // ── Étiquettes texturées : blason, titre et fausses écritures (canvas par type) ──
     const mkLabelTex = (accent, labelName) => {
@@ -10287,10 +10665,22 @@ class MillesimeCard extends HTMLElement {
     const gapK = this._shelfGapPct() / 100;
     const SHELF_DY   = 2.0 * gapK;               // entre étagères d'un même casier
     const RACK_GAP = 1.1 * gapK;                 // espace entre casiers
+    const rollOf = (fi, i) => ((((i + 1) * 2654435761 + fi * 97) >>> 0) % 1000 / 1000 - 0.5) * 0.18;   // ±5°
     const pickables = [];
     const rackAnchors = [];                   // pour les overlays HTML
     let yCursor = 0;                           // haut du casier courant
 
+    // ── Clayettes coulissantes (v8.0.0) ──
+    // Chaque étagère physique est un groupe : planche, plaque, ombres et bouteilles
+    // avancent ensemble. `slides` vaut null si l'animation est coupée (Options).
+    const slides = this._shelfAnim === "off" ? null : { groups: new Map(), cur: null, parts: [] };
+    let shelfAnim = null;                      // moteur d'animation, créé après le premier dessin
+    const sceneAdd = scene.add.bind(scene);
+    if (slides) scene.add = (...objs) => {
+      const sg = slides.cur && slides.groups.get(slides.cur);
+      if (sg) { sg.add(...objs); return scene; }
+      return sceneAdd(...objs);
+    };
     racks.forEach((rack, fi) => {
       const layout = rack.layout || "side_by_side";
       // v7.6.2 — un cube n'a pas de colonnes : une place par « rangée ». Le
@@ -10374,6 +10764,16 @@ class MillesimeCard extends HTMLElement {
         // v7.0.1 : pyramide — une couche sur deux (en partant de la base) est
         // décalée d'un demi-entraxe : les bouteilles reposent dans les creux
         const stackOff = (layout === "stacked" && (h % 2) === 1) ? SPACING / 2 : 0;
+        if (slides) {
+          // Les cubes en X et le semi-couché (vitrine) ne sont pas des tiroirs
+          const k = (xPack || tilt) ? null : `${rack.id}|${psh}`;
+          slides.cur = k;
+          if (k && !slides.groups.has(k)) {
+            const sg = new THREE.Group();
+            sg.userData = { rackId: rack.id, shelfKey: k, shelfY, halfW: plankW / 2, dz: PLANK_DZ, depth, levels };
+            slides.groups.set(k, sg); sceneAdd(sg);
+          }
+        }
 
         // Étagère : planche en bois (dessus affleurant le repos des bouteilles),
         // ou tôle fine sombre pour les caves en fer forgé — une seule planche
@@ -10386,6 +10786,7 @@ class MillesimeCard extends HTMLElement {
         plank.position.set(0, shelfY - (isIron ? 0.05 : PLANK_H / 2), 0);
         if (SHADOWS_3D_PCF) { plank.receiveShadow = true; plank.castShadow = true; }
         scene.add(plank);
+        if (slides && slides.cur) { slides.groups.get(slides.cur).userData.shelfY = shelfY; plank.userData = { shelfKey: slides.cur }; slides.parts.push(plank); }
 
         if (isIron) {
           // Lisse avant décorative sous la tôle
@@ -10410,6 +10811,7 @@ class MillesimeCard extends HTMLElement {
           );
           plaque.position.set(0, shelfY - 0.245, 2.02);
           scene.add(plaque);
+          if (slides && slides.cur) { plaque.userData = { shelfKey: slides.cur }; slides.parts.push(plaque); }
         }
         }  // fin isBase (planche / lisse / plaque)
 
@@ -10451,7 +10853,7 @@ class MillesimeCard extends HTMLElement {
             const ring = new THREE.LineLoop(ghostEdge, upper ? ringMatUp : ringMat);
             ring.position.set(x, shelfY + 0.013, stag + gdz);
             if (parity === 1) disc.rotation.y = ring.rotation.y = Math.PI;
-            disc.userData = { empty: true, slot: i, rackId: rack.id, base: { x, shelfY, fi, i, parity }, ring };
+            disc.userData = { empty: true, slot: i, rackId: rack.id, base: { x, shelfY, stag, fi, i, parity }, ring };
             // v7.1.2 : couche haute masquée au repos (visible=false → aucun rendu,
             // aucune écriture profondeur), révélée pendant le drag & drop
             if (upper) { disc.visible = false; ring.visible = false; disc._ghUp = true; ring._ghUp = true; _upperGhosts.push(disc, ring); }
@@ -10468,6 +10870,7 @@ class MillesimeCard extends HTMLElement {
             (this._filterEvent !== "all" && (wine.event || "") !== this._filterEvent) ||
             (this._occasionFilter && (wine.event || "") !== this._occasionFilter) ||
             // Vin sélectionné dans la liste : on grise toutes les AUTRES bouteilles
+            (this._searchHits && !this._searchHits.has(wine.id)) ||
             (this._selected && wine.id !== this._selected);
 
           // v7.0.2 : silhouette via shapeKindOf (fiche → région → type) — même
@@ -10484,7 +10887,7 @@ class MillesimeCard extends HTMLElement {
           const cork = new THREE.Mesh(set.cork, corkMat);
           const corkTop = set.corkTop ? new THREE.Mesh(set.corkTop, corkMat) : null;
           // Collerette : prolonge la coiffe sur l'effervescent, crème sinon
-          const col  = new THREE.Mesh(set.collar, tp === "sparkling" ? capMats[tp] : labelMat);
+          const col  = new THREE.Mesh(set.collar, tp === "sparkling" ? capMats[tp] : collarMat);
           // Étiquette : texture solidaire de la bouteille (tête-bêche → texte renversé avec elle)
           const lblMat = labelMatFor(tp, wine.name) || labelMat;
           const lbl  = new THREE.Mesh(set.label, lblMat);
@@ -10495,7 +10898,7 @@ class MillesimeCard extends HTMLElement {
           // hors mode PCF (qui projette déjà ses propres ombres)
           if (!filtered && isBase && !SHADOWS_3D_PCF) {
             // Immobiles : rassemblées en une seule pièce après la boucle.
-            contactSpots.push([x, shelfY + 0.011, stag]);
+            contactSpots.push([x, shelfY + 0.011, stag, slides?.cur]);
           }
           g.add(body, cap, cork, col, lbl);
           if (corkTop) {
@@ -10516,13 +10919,9 @@ class MillesimeCard extends HTMLElement {
             g.add(dm);
           }
           if (wineInMats[tp]) {
-            // Vin visible dans le verre transparent (même profil, légèrement réduit).
-            // renderOrder : le vin se dessine avant le verre pour une superposition correcte.
-            const wineIn = new THREE.Mesh(set.bodyIn || set.body, wineInMats[tp]);
-            wineIn.scale.set(0.92, 0.92, 0.97);
-            // Le scale réduit vers l'origine du mesh : recale l'axe du vin sur celui
-            // du verre (axe bouchon/culot à y = rest, abaissé de 8 % par le scale)
-            wineIn.position.y = set.rest * 0.08;
+            // Vin visible dans le verre clair. renderOrder : le vin se dessine avant
+            // le verre pour une superposition correcte.
+            const wineIn = new THREE.Mesh(set.bodyIn, wineInMats[tp]);
             wineIn.visible = !filtered;
             wineIn.renderOrder = 1;
             body.renderOrder = 2;
@@ -10532,8 +10931,7 @@ class MillesimeCard extends HTMLElement {
           if (parity === 1) g.rotation.y = Math.PI;
           // Roulis très léger (déterministe par slot) : juste assez pour un rendu
           // vivant, sans casser l'alignement ni l'entraxe régulier (PJ : répartition).
-          const h1 = (((i + 1) * 2654435761 + fi * 97) >>> 0) % 1000 / 1000;
-          const roll = (h1 - 0.5) * 0.18;   // ±5° (au lieu de ±26°) → bien aligné
+          const roll = rollOf(fi, i);
           g.rotation.z = roll;
           // Échelle du format (magnum/demi) : radiale en x/y, longueur en z —
           // bornée par sizeScale pour ne jamais déranger l'entraxe
@@ -10578,11 +10976,11 @@ class MillesimeCard extends HTMLElement {
             wineId: wine.id, slotIdx: entry.slotIdx, slot: i, rackId: rack.id,
             // Pour la dépose optimiste exacte : coordonnées du slot + paramètres
             // de placement de CETTE bouteille (forme/format)
-            base: { x, shelfY, fi, i, parity },
+            base: { x, shelfY, stag, fi, i, parity },
             rest: set.rest, tip: set.tip, half: set.half, scR: sc.r, scL,
           };
 
-          if (wine.id === this._selected) {
+          if (wine.id === this._selected || this._searchHits?.has(wine.id)) {
             const halo = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.60, 40), goldMat);
             halo.rotateX(-Math.PI / 2);
             halo.position.y = 0.015;
@@ -10591,10 +10989,12 @@ class MillesimeCard extends HTMLElement {
           body.userData = g.userData;
           cap.userData = g.userData;
           pickables.push(body);
+          if (slides) Object.assign(g.userData, { shelfKey: slides.cur, rank, depth, h, levels, tilt: !!tilt, xpack: !!xPack });
           scene.add(g);
         }
       }
 
+      if (slides) slides.cur = null;   // le cadre du casier reste fixe
       const yBot = xPack ? yTop - xPack.size
         : yTop - (physShelves - 1) * shelfStep - (levels - 1) * LAYER_DY;
 
@@ -10711,9 +11111,16 @@ class MillesimeCard extends HTMLElement {
     });
 
     // Ombres de contact : une pièce pour toute la scène au lieu d'une par bouteille.
+    if (slides) scene.add = sceneAdd;
     if (contactSpots.length) {
-      const merged = mmMergeGeos(THREE, contactSpots.map(([cx, cy, cz]) => contactGeo.clone().translate(cx, cy, cz)));
-      scene.add(new THREE.Mesh(merged, contactMat));
+      // … ou par clayette, puisque les ombres coulissent avec elle
+      const byKey = new Map();
+      for (const sp of contactSpots) { const k = sp[3] || ""; if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(sp); }
+      for (const [k, list] of byKey) {
+        const merged = mmMergeGeos(THREE, list.map(([cx, cy, cz]) => contactGeo.clone().translate(cx, cy, cz)));
+        const m = new THREE.Mesh(merged, contactMat);
+        (k && slides && slides.groups.get(k) ? slides.groups.get(k) : scene).add(m);
+      }
     }
     contactGeo.dispose();
 
@@ -10811,7 +11218,18 @@ class MillesimeCard extends HTMLElement {
       // gl.getProgramInfoLog() == null et plante sur `null.trim()` (visible via
       // le chemin PMREM de génération de l'env-map au premier rendu).
       if (glCtx.isContextLost?.()) return;
+      const front = shelfAnim?.state.renderOpen;
+      if (!front) { renderer.render(scene, cam); return; }
+      // Passe 1 : la cave sans la clayette ouverte, puis le voile. Passe 2 : la
+      // clayette ouverte seule, par-dessus (profondeur remise à zéro)
+      front.visible = false; renderer.render(scene, cam); front.visible = true;
+      const hidden = [];
+      for (const o of scene.children) if (o !== front && !o.isLight && o.visible) { o.visible = false; hidden.push(o); }
+      const bg = scene.background, ac = renderer.autoClear;
+      scene.background = null; renderer.autoClear = false; renderer.clearDepth();
       renderer.render(scene, cam);
+      scene.background = bg; renderer.autoClear = ac;
+      for (const o of hidden) o.visible = true;
     };
 
     // ── Overlays : badge sous chaque clayette + rail vertical à droite ──
@@ -10839,6 +11257,11 @@ class MillesimeCard extends HTMLElement {
           badge.style.top  = pb.y + "px";
           badge.innerHTML = `<b>${fi + 1}</b> ${esc(rack.name)} <span>${pct}%</span>`;
           stage.appendChild(badge);
+          if (slides && !mmIsCube(rack.layout) && rack.layout !== "semi_lying") {
+            // L'étiquette d'un casier l'ouvre, comme la plaque ou la planche
+            badge.classList.add("t3-badge--tap");
+            badge.addEventListener("click", (ev) => { ev.stopPropagation(); shelfAnim?.openRack(rack.id); });
+          }
         }
 
         // Rail vertical : position horizontale COMMUNE (bord droit du plus
@@ -10929,6 +11352,7 @@ class MillesimeCard extends HTMLElement {
       renderer.setSize(w, h);
       draw();
       placeOverlays(w, h);
+      if (shelfAnim) { shelfAnim.relayout(); draw(); }
     };
     layout(width);
 
@@ -10962,12 +11386,368 @@ class MillesimeCard extends HTMLElement {
 
     // Clic simple : "click" est synthétisé par iOS après un vrai tap
     // et jamais après un scroll → fiable sur iPhone
-    const onPick = (e) => {
+    // Portrait d'un vin : la même bouteille que dans la cave (forme, verre, robe,
+    // étiquette, format), debout sur fond transparent. Rendue dans un coin du canevas
+    // de la cave, copiée, puis la cave est redessinée dans la même image : rien ne clignote.
+    {
+      const pScene = new THREE.Scene();
+      pScene.add(new THREE.AmbientLight(0xfff4e0, 0.75));
+      const pk = new THREE.DirectionalLight(0xffffff, 1.5); pk.position.set(3, 5, 8); pScene.add(pk);
+      const pf = new THREE.DirectionalLight(0xc9d4ff, 0.5); pf.position.set(-6, 2, 5); pScene.add(pf);
+      const PW = 1.36, PH = 4.5;
+      const pCam = new THREE.OrthographicCamera(-PW / 2, PW / 2, PH - 0.12, -0.12, 0.1, 40);
+      pCam.position.set(0, 0.8, 10); pCam.lookAt(0, 0.0, 0);
+      const cache = (this._portraits ||= new Map());
+      // Vins clairs en portrait : robe éclairée par l'arrière, comme une bouteille devant une lampe
+      const pw = {}, PWC = { white: 0xECCB55, rose: 0xF2958A, dessert: 0xE29A2A };
+      const pWine = (tp) => {
+        return pw[tp] ||= Object.assign(wineInMats[tp].clone(), { color: new THREE.Color(PWC[tp]),
+          emissive: new THREE.Color(PWC[tp]).multiplyScalar(0.14), opacity: 0.74 });
+      };
+      const build = (wine) => {
+        const tp = WINE_TYPES[wine.type] ? wine.type : "red";
+        const set = geoByKind[shapeKindOf(wine)] || geoByType[tp] || setBordeaux;
+        const g = new THREE.Group(), add = (geo, mat, ro) => { const m = new THREE.Mesh(geo, mat); if (ro) m.renderOrder = ro; g.add(m); };
+        add(set.body, mats[tp], 2); add(set.cap, capMats[tp]); add(set.cork, corkMat);
+        if (set.corkTop) add(set.corkTop, corkMat);
+        add(set.collar, tp === "sparkling" ? capMats[tp] : collarMat);
+        add(set.label, labelMatFor(tp, wine.name) || labelMat);
+        if (set.muselet) { for (const geo of set.muselet) add(geo, museletMat); add(set.plaque, plaqueMat); add(set.plaqueDecal, plaqueDecalMat); }
+        if (wineInMats[tp]) {
+          const m = new THREE.Mesh(set.bodyIn, pWine(tp)); m.renderOrder = 1;
+          g.add(m);
+        }
+        const sc = sizeScale(wine.size), scL = Math.min(sc.l, 4.40 / (set.tip + set.half));
+        g.scale.set(sc.r, sc.r, scL);
+        const stand = new THREE.Group(); stand.add(g);
+        g.position.set(0, -set.rest * sc.r, set.half * scL);   // axe centré, culot au sol
+        stand.rotation.x = -Math.PI / 2;
+        const face = new THREE.Group(); face.add(stand); face.rotation.y = Math.PI;
+        return face;
+      };
+      const keyOf = (w) => [shapeKindOf(w), w.type, w.name, w.size || "75cl"].join("|");
+      this._portraitOf = (w) => cache.get(keyOf(w)) || null;
+      this._portraitRender = (list) => {
+        if (glCtx.isContextLost?.()) return false;
+        const dpr = renderer.getPixelRatio(), cv = renderer.domElement;
+        const w = Math.min(204, cv.width), h = Math.min(Math.round(w * PH / PW), cv.height);
+        const vp = new THREE.Vector4(), ac = renderer.autoClear; renderer.getViewport(vp);
+        renderer.autoClear = true; renderer.setScissorTest(true);
+        renderer.setViewport(0, 0, w / dpr, h / dpr); renderer.setScissor(0, 0, w / dpr, h / dpr);
+        for (const wine of list) {
+          const k = keyOf(wine); if (cache.has(k)) continue;
+          const m = build(wine); pScene.add(m);
+          renderer.render(pScene, pCam);
+          const c = document.createElement("canvas"); c.width = w; c.height = h;
+          c.getContext("2d").drawImage(cv, 0, cv.height - h, w, h, 0, 0, w, h);
+          pScene.remove(m);
+          cache.set(k, c.toDataURL("image/png"));
+        }
+        renderer.setScissorTest(false); renderer.setViewport(vp); renderer.autoClear = ac;
+        draw();
+        return true;
+      };
+    }
+
+    // ── Moteur des clayettes : tiroir, bouteille tirée, caméra ──
+    if (slides) shelfAnim = (() => {
+      const st = { open: null, pulled: null, busy: false, cam0: null, renderOpen: null, slide: 0, solo: null, gone: false };
+      const dim = new THREE.Mesh(new THREE.PlaneGeometry(400, 400),
+        new THREE.MeshBasicMaterial({ color: 0x0a0806, transparent: true, opacity: 0, depthWrite: false, depthTest: false }));
+      dim.renderOrder = 999;
+      dim.position.z = 2.35; dim.visible = false; sceneAdd(dim);
+      const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+      let instant = false;                     // réouverture sans mouvement après un redessin
+      const D = () => (instant || calm?.matches) ? 0 : this._shelfAnim === "fast" ? 300 : 750;
+
+      // ── Profils de mouvement (t de 0 à 1) ──
+      const cubicIO = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const E = {
+        inOut: cubicIO,
+        out: (t) => 1 - Math.pow(1 - t, 3),
+        // Descente dans le berceau : la bouteille accélère (pesanteur) jusqu'au contact
+        fall: (t) => t * t,
+        // Tiroir tiré à la main : accélération, freinage des coulisses, petit rebond
+        // en butée de fin de course (1,2 % de la course, résorbé en fin de mouvement)
+        drawerOpen: (t) => {
+          const a = 0.8;
+          if (t < a) return 1.012 * cubicIO(t / a);
+          const u = (t - a) / (1 - a);
+          return 1.012 - 0.012 * (1 - Math.pow(1 - u, 2));
+        },
+        // Fermeture amortie (type « soft-close ») : vive au départ, freinée sur la fin
+        drawerClose: (t) => 1 - Math.pow(1 - t, 4),
+        // Bouteille dans une case : frottement au démarrage, puis elle glisse
+        friction: (t) => t < 0.5 ? 8 * t * t * t * t : 1 - 8 * Math.pow(1 - t, 4),
+      };
+      const tween = (dur, fn) => new Promise((res) => {
+        if (!dur) { fn(1); draw(); res(); return; }
+        const t0 = performance.now();
+        const step = (now) => {
+          if (st.gone) return;                 // scène démontée : la suite n'a plus lieu d'être
+          const t = Math.min(1, Math.max(0, (now - t0) / dur));
+          fn(t); draw();
+          if (t < 1) requestAnimationFrame(step); else res();
+        };
+        requestAnimationFrame(step);
+      });
+      const overlays = (show) => stage.querySelectorAll(".t3-badge,.t3-rail")
+        .forEach((el) => el.classList.toggle("t3-off", !show));
+      const camState = () => ({ pos: cam.position.clone(), q: cam.quaternion.clone(),
+        l: cam.left, r: cam.right, t: cam.top, b: cam.bottom, zoom: cam.zoom });
+      const applyCam = (a, b, e) => {
+        cam.position.lerpVectors(a.pos, b.pos, e);
+        cam.quaternion.slerpQuaternions(a.q, b.q, e);
+        cam.left = a.l + (b.l - a.l) * e; cam.right = a.r + (b.r - a.r) * e;
+        cam.top = a.t + (b.t - a.t) * e; cam.bottom = a.b + (b.b - a.b) * e;
+        cam.zoom = a.zoom + (b.zoom - a.zoom) * e;
+        cam.updateProjectionMatrix();
+      };
+      // Vue plus plongeante (~30°) pour voir dans le tiroir. La caméra reste accrochée
+      // à l'étagère FERMÉE : c'est la clayette qui avance, pas la vue qui la suit.
+      const camFor = (sg) => {
+        const c0 = st.cam0;
+        const T0 = new THREE.Vector3(0, sg.userData.shelfY + 0.5, 0);
+        const tmp = cam.clone(); tmp.position.copy(c0.pos); tmp.quaternion.copy(c0.q);
+        tmp.left = c0.l; tmp.right = c0.r; tmp.top = c0.t; tmp.bottom = c0.b; tmp.zoom = c0.zoom;
+        tmp.updateProjectionMatrix(); tmp.updateMatrixWorld();
+        const p0 = T0.clone().project(tmp);
+        const dir = new THREE.Vector3(4.2, 15.5, 25).normalize();
+        tmp.position.copy(T0).addScaledVector(dir, 30); tmp.lookAt(T0);
+        const hw = (c0.r - c0.l) / 2, hh = (c0.t - c0.b) / 2;
+        let cx = -p0.x * hw, cy = -p0.y * hh;
+        // La clayette sortie doit tenir dans le cadre : on décale la vue juste ce qu'il
+        // faut si un coin dépasse sur le côté, ou l'avant sous le bord (petite cave)
+        tmp.left = cx - hw; tmp.right = cx + hw; tmp.top = cy + hh; tmp.bottom = cy - hh; tmp.zoom = 1;
+        tmp.updateProjectionMatrix(); tmp.updateMatrixWorld();
+        const { shelfY, dz, halfW } = sg.userData, LIM = 0.975;
+        const at = (x, y, z) => new THREE.Vector3(x, y, z).project(tmp);
+        const xs = [-halfW, halfW].flatMap((x) => [st.slide - dz / 2, st.slide + dz / 2].map((z) => at(x, shelfY, z).x));
+        const x0 = Math.min(...xs), x1 = Math.max(...xs);
+        if (x1 - x0 < 2 * LIM) cx += (x0 < -LIM ? x0 + LIM : x1 > LIM ? x1 - LIM : 0) * hw;
+        const yf = at(0, shelfY - 0.35, st.slide + dz / 2).y;
+        if (yf < -0.88) cy += (yf + 0.88) * hh;
+        return { pos: tmp.position.clone(), q: tmp.quaternion.clone(),
+          l: cx - hw, r: cx + hw, t: cy + hh, b: cy - hh, zoom: 1 };
+      };
+
+      // ── Trajectoire de la main selon l'endroit où se trouve la bouteille ──
+      const X1 = new THREE.Vector3(1, 0, 0);
+      const pitch = (a) => new THREE.Quaternion().setFromAxisAngle(X1, a);   // a < 0 : l'avant se relève
+      const plan = (g) => {
+        const ud = g.userData, p0 = g.position.clone(), q0 = g.quaternion.clone();
+        const len = (ud.tip + ud.half) * (ud.scL || 1);       // longueur réelle, bouchon compris
+        const r = ud.rest * (ud.scR || 1);                    // rayon réel
+        // Axe de la bouteille ramené à l'horizontale, orienté vers soi
+        const ax = new THREE.Vector3(0, 0, 1).applyQuaternion(q0); ax.y = 0;
+        if (ax.z < 0) ax.negate(); ax.normalize();
+        const keys = [];
+        const add = (dp, dq, f, ease, back) => {
+          const last = keys.length ? keys[keys.length - 1] : { p: p0, q: q0 };
+          keys.push({ p: last.p.clone().add(dp), q: dq ? last.q.clone().premultiply(dq) : last.q.clone(), f, ease, back });
+        };
+        if (ud.tilt) {
+          // Vitrine : on soulève la bouteille de son appui, puis on la ramène vers soi en la couchant
+          add(new THREE.Vector3(0, 0.55, 0.25), null, 0.4, E.out, E.fall);
+          add(new THREE.Vector3(0, 0.1, 1.3), pitch(-0.42), 0.6, E.inOut, E.inOut);
+        } else if (ud.xpack) {
+          // Case en X ou en losange : aucune place pour la soulever, on la tire dans son axe
+          add(ax.clone().multiplyScalar(len * 0.62), null, 1.0, E.friction, E.inOut);
+        } else if (ud.depth > 1 && ud.rank === 1) {
+          // Rang du fond : on la monte au-dessus du rang de devant, puis on l'avance par-dessus
+          add(new THREE.Vector3(0, 2 * r + 0.12, 0), pitch(-0.04), 0.45, E.out, E.fall);
+          add(new THREE.Vector3(0, 0, len * 0.5 + 2 * 1.85), null, 0.6, E.inOut, E.inOut);
+        } else {
+          // Clayette : on la décolle du berceau (~1,5 cm), puis on la tire dans son axe.
+          // L'entraxe (1,06) dépasse le plus gros diamètre (champagne 0,99) : rien ne
+          // touche les voisines ; et 1,5 cm reste bien sous l'étagère du dessus.
+          add(new THREE.Vector3(0, 0.15, 0), pitch(-0.035), 0.3, E.out, E.fall);
+          add(ax.clone().multiplyScalar(len * 0.6), null, 0.6, E.inOut, E.inOut);
+        }
+        // Pile : les bouteilles qui reposent sur celle-ci (et celles posées sur elles)
+        // sont soulevées d'abord, tenues pendant qu'on sort la bouteille, puis reposées
+        const above = [];
+        if (ud.levels > 1 && ud.shelfKey) {
+          const all = pickables.filter(o => o.userData.wineId && o.userData.shelfKey === ud.shelfKey && o.userData.rank === ud.rank).map(o => o.parent);
+          const seen = new Set([g]);
+          const climb = (b) => all.forEach((o) => {
+            const u2 = o.userData;
+            if (!seen.has(o) && u2.h === b.userData.h + 1 && Math.abs(u2.base.x - b.userData.base.x) < 0.8) {
+              seen.add(o); above.push({ g: o, p0: o.position.clone(), q0: o.quaternion.clone(),
+                p1: o.position.clone().add(new THREE.Vector3(0, 0.45 + 0.12 * (u2.h - ud.h), 0)) });
+              climb(o);
+            }
+          });
+          climb(g);
+        }
+        return { g, p0, q0, keys, above };
+      };
+      const liftAbove = (pl, up, dur) => pl.above.length ? tween(dur, (t) => {
+        const e = up ? E.out(t) : E.fall(t);
+        for (const a of pl.above) up ? a.g.position.lerpVectors(a.p0, a.p1, e) : a.g.position.lerpVectors(a.p1, a.p0, e);
+      }) : Promise.resolve();
+      const seg = (g, a, b, dur, ease) => tween(dur, (t) => {
+        const e = ease(t);
+        g.position.lerpVectors(a.p, b.p, e);
+        g.quaternion.slerpQuaternions(a.q, b.q, e);
+      });
+      const extract = async (pl, speed = 1) => {
+        await liftAbove(pl, true, D() * 0.45 * speed);
+        let cur = { p: pl.p0, q: pl.q0 };
+        for (const k of pl.keys) { await seg(pl.g, cur, k, D() * k.f * speed, k.ease); cur = k; }
+      };
+      const putBack = async (pl, speed = 0.8) => {
+        const ks = [{ p: pl.p0, q: pl.q0 }, ...pl.keys];
+        for (let i = ks.length - 1; i > 0; i--) await seg(pl.g, ks[i], ks[i - 1], D() * ks[i].f * speed, ks[i].back || E.inOut);
+        pl.g.position.copy(pl.p0); pl.g.quaternion.copy(pl.q0);
+        await liftAbove(pl, false, D() * 0.4 * speed);
+      };
+      const pullBack = async () => { const pl = st.pulled; if (!pl) return; st.pulled = null; await putBack(pl); };
+      const pull = async (g) => {
+        if (st.pulled && st.pulled.g === g) return;
+        await pullBack();
+        const pl = plan(g); st.pulled = pl;
+        await extract(pl);
+      };
+
+      // ── Tiroir ──
+      const close = async () => {
+        if (!st.open) return;
+        await pullBack();
+        const o1 = dim.material.opacity;
+        if (st.solo) {
+          st.solo = null;
+        } else {
+          const sg = slides.groups.get(st.open), c1 = camState(), z1 = sg.position.z;
+          await tween(D(), (t) => {
+            sg.position.z = z1 * (1 - E.drawerClose(t));
+            dim.material.opacity = o1 * (1 - E.inOut(t));
+            applyCam(c1, st.cam0, E.inOut(t));
+          });
+        }
+        dim.material.opacity = 0; dim.visible = false;
+        st.open = null; st.renderOpen = null; this._openShelf = null; overlays(true); draw();
+      };
+      const open = async (k) => {
+        if (st.open === k) return;
+        if (st.open) await close();
+        const sg = slides.groups.get(k); if (!sg) return;
+        st.cam0 = camState();
+        // Coulisses : sortie aux 2/3 pour une clayette simple (comme une cave réelle,
+        // pour ne pas basculer), sortie totale pour une double profondeur (rang du fond)
+        // ou une pile (il faut de la place au-dessus pour soulever les bouteilles)
+        st.slide = sg.userData.dz * ((sg.userData.depth > 1 || sg.userData.levels > 1) ? 1.0 : 0.7);
+        const c1 = camFor(sg);
+        overlays(false); dim.visible = true; st.renderOpen = sg;
+        await tween(D() * 1.15, (t) => {
+          sg.position.z = st.slide * E.drawerOpen(t);
+          dim.material.opacity = 0.66 * E.inOut(Math.min(1, t * 1.3));
+          applyCam(st.cam0, c1, E.inOut(t));
+        });
+        sg.position.z = st.slide;
+        st.open = this._openShelf = k;         // retenue : un redessin de la carte la laisse ouverte
+      };
+      // Bouteille sans clayette (vitrine, case en X ou en losange) : elle sort seule
+      const soloOpen = async (g) => {
+        if (st.open) await close();
+        st.open = "#solo"; st.solo = g; st.renderOpen = g;
+        overlays(false); dim.visible = true;
+        const pl = plan(g); st.pulled = pl;
+        const fade = tween(D() * 0.6, (t) => { dim.material.opacity = 0.66 * E.inOut(t); });
+        await Promise.all([fade, extract(pl)]);
+      };
+      // Étiquette d'un casier : ouvre sa clayette (la plus basse s'il en a plusieurs,
+      // c'est celle sous laquelle l'étiquette est posée)
+      const run = async (fn) => { st.busy = true; try { await fn(); } finally { st.busy = false; } };
+      const openRack = async (rackId) => {
+        if (st.busy) return;
+        const ks = [...slides.groups.keys()].filter((k) => slides.groups.get(k).userData.rackId === rackId);
+        if (ks.length) await run(() => open(ks[ks.length - 1]));
+      };
+      const origOf = (g) => (st.pulled && st.pulled.g === g) ? st.pulled.p0.clone() : null;
+      const dragStart = (g) => {
+        if (!st.open) return;
+        const pl = st.pulled;
+        if (pl && pl.g === g) {
+          // La bouteille tenue part avec le doigt : on ne la remet pas dans son berceau
+          st.pulled = null; g.quaternion.copy(pl.q0);
+          for (const a of pl.above) a.g.position.copy(a.p0);
+        }
+        if (g.parent && g.parent !== scene) scene.attach(g);   // ne suit plus la clayette
+        if (!st.busy) run(close);
+      };
+      const relayout = () => {
+        if (!st.open) return;
+        overlays(false);
+        if (!st.solo) { st.cam0 = camState(); applyCam(st.cam0, camFor(slides.groups.get(st.open)), 1); }
+      };
+
+      // « Localiser » : la clayette s'ouvre d'elle-même, si toutes les bouteilles du
+      // vin y sont. Une seule fois : un redessin ne la rouvre pas si on l'a refermée.
+      const reveal = () => {
+        const keys = new Set(pickables.filter(o => o.userData.wineId === this._selected).map(o => o.userData.shelfKey || "#"));
+        if (keys.size !== 1 || keys.has("#")) return;
+        const k = [...keys][0];
+        setTimeout(() => {
+          if (st.gone) return;
+          const rc = renderer.domElement.getBoundingClientRect();
+          const v = new THREE.Vector3(0, slides.groups.get(k).userData.shelfY, 2).project(cam);
+          window.scrollBy({ top: rc.top + (1 - v.y) / 2 * rc.height - window.innerHeight * 0.55, behavior: "smooth" });
+          setTimeout(() => { if (!st.gone && !st.open && !st.busy) run(() => open(k)); }, 450);
+        }, 250);
+      };
+      const resume = () => {
+        if (this._locateNew) { this._locateNew = false; this._openShelf = null; if (this._selected) reveal(); return; }
+        const k = this._openShelf;
+        if (!k) return;
+        if (!slides.groups.has(k)) { this._openShelf = null; return; }
+        instant = true;                        // tout se fait sans attendre : durée nulle
+        run(() => open(k)).finally(() => { instant = false; });
+      };
+
+      // ── Toucher ──
+      const pick = async (e) => {
+        if (this._bulkMode) return false;
+        if (st.busy) return true;
+        // Ce qui est sorti passe devant le reste : la bouteille seule, ou le tiroir ouvert et le voile
+        const hit = st.solo
+          ? (pickAt(e, pickables.filter(o => o.parent === st.solo)) || pickAt(e, [dim]))
+          : pickAt(e, st.open ? [...pickables, ...slides.parts, dim] : pickables);
+        const u = hit && hit.object.userData;
+        if (hit && hit.object === dim) { await run(close); if (this._selected) this._clearHighlight(); return true; }
+        if (u && u.shelfKey && !u.wineId && !u.empty) { await run(() => st.open === u.shelfKey ? close() : open(u.shelfKey)); return true; }
+        if (u && u.wineId) {
+          const wine = wines.find((w) => w.id === u.wineId); if (!wine) return true;
+          const g = hit.object.parent, anchor = anchorFromEvent(e);
+          if (u.shelfKey) await run(async () => { await open(u.shelfKey); await pull(g); });
+          else if (st.solo !== g) await run(() => soloOpen(g));
+          if (this._lastPT === "touch") this._showBottlePanel(wine, anchor, true);
+          else this._openModal("detail", { wine });
+          return true;
+        }
+        if (u && u.empty) {
+          const k = hit.object.parent && hit.object.parent.userData.shelfKey;
+          if (k && st.open !== k) { await run(() => open(k)); }
+          if (k) { this._openModal("bottle", { slot: { rack_id: u.rackId, slot: u.slot } }); return true; }
+          return false;
+        }
+        if (!hit) {
+          const sh = pickAt(e, slides.parts);
+          if (sh) { const k = sh.object.userData.shelfKey; await run(() => st.open === k ? close() : open(k)); return true; }
+          if (st.open) { await run(close); return true; }
+        }
+        return false;
+      };
+      return { state: st, pick, openRack, origOf, dragStart, relayout, resume };
+    })();
+    const onPick = async (e) => {
       if (this._t3Suppress) return;            // un drag vient de se terminer
+      if (shelfAnim && await shelfAnim.pick(e)) return;
       const hit = pickAt(e, pickables);
       if (!hit) {
         // Toucher/clic dans le vide : referme l'aperçu épinglé éventuel
         if (this._bottlePanel) this._hideBottlePanel();
+        else this._clearHighlight();             // « touchez ailleurs pour revenir »
         return;
       }
       const u = hit.object.userData;
@@ -10999,6 +11779,7 @@ class MillesimeCard extends HTMLElement {
     let hoverObj = null;      // objet 3D correspondant (pour le placement optimiste)
 
     const onDown = (e) => {
+      if (shelfAnim?.state.busy) return;
       if (!e.isPrimary || this._bulkMode) return;
       // v7.1.9 CORRECTIF : ne chercher QUE parmi les bouteilles.
       // pickAt révèle temporairement les emplacements vides des couches hautes
@@ -11010,7 +11791,8 @@ class MillesimeCard extends HTMLElement {
       if (!hit) return;
       drag = {
         ud: hit.object.userData, obj: hit.object,
-        group: hit.object.parent, orig: hit.object.parent.position.clone(),
+        group: hit.object.parent,
+        orig: shelfAnim?.origOf(hit.object.parent) || hit.object.parent.position.clone(),
         sx: e.clientX, sy: e.clientY, active: false,
       };
     };
@@ -11051,6 +11833,7 @@ class MillesimeCard extends HTMLElement {
       if (!drag.active) {
         if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 7) return;
         drag.active = true;
+        shelfAnim?.dragStart(drag.group);      // la clayette se referme, la bouteille suit le doigt
         showUpperGhosts(true);   // v7.1.0 : cibles des couches hautes visibles pendant le drag
         // Profondeur NDC de la bouteille : la déprojection doit se faire dans son
         // plan caméra, pas au milieu du frustum (sinon elle saute hors de la vue)
@@ -11092,19 +11875,16 @@ class MillesimeCard extends HTMLElement {
       draw();
     };
 
-    // Place un groupe-bouteille EXACTEMENT comme le ferait le prochain rendu pour
-    // ce slot (roulis déterministe, parité, alignement au bord selon forme/format)
-    // → la confirmation après rafraîchissement ne fait plus bouger d'un pixel
+    // Pose une bouteille sur son emplacement : même calcul que le rendu, donc la
+    // confirmation du serveur ne fait plus rien bouger.
     const placeExact = (group, base) => {
-      const ud = group.userData;
-      const h = (((base.i + 1) * 2654435761 + base.fi * 97) >>> 0) % 1000 / 1000;
-      const roll = (h - 0.5) * 0.9;
-      group.rotation.z = roll;
-      group.rotation.y = base.parity === 1 ? Math.PI : 0;
+      const { rest, scR, half, tip, scL } = group.userData;
+      const roll = rollOf(base.fi, base.i);
+      group.rotation.set(0, base.parity === 1 ? Math.PI : 0, roll);
       group.position.set(
-        base.x + ud.rest * ud.scR * Math.sin(roll),
-        base.shelfY + ud.rest * ud.scR * (1 - Math.cos(roll)),
-        base.parity === 1 ? 2.0 - ud.half * ud.scL : 2.0 - ud.tip * ud.scL
+        base.x + rest * scR * Math.sin(roll),
+        base.shelfY + rest * scR * (1 - Math.cos(roll)),
+        base.stag + 2.0 - (base.parity === 1 ? half : tip) * scL
       );
     };
 
@@ -11141,10 +11921,10 @@ class MillesimeCard extends HTMLElement {
         placeExact(group, tObj.userData.base);
         const gdz = srcBase.parity === 1 ? GHOST_DZ_PUNT : GHOST_DZ_NECK;
         const ry  = srcBase.parity === 1 ? Math.PI : 0;
-        tObj.position.set(srcBase.x, srcBase.shelfY + 0.012, gdz);
+        tObj.position.set(srcBase.x, srcBase.shelfY + 0.012, srcBase.stag + gdz);
         tObj.rotation.y = ry;
         if (tObj.userData.ring) {
-          tObj.userData.ring.position.set(srcBase.x, srcBase.shelfY + 0.013, gdz);
+          tObj.userData.ring.position.set(srcBase.x, srcBase.shelfY + 0.013, srcBase.stag + gdz);
           tObj.userData.ring.rotation.y = ry;
         }
         // La silhouette représente désormais le slot source (cible valide avant refresh)
@@ -11257,7 +12037,11 @@ class MillesimeCard extends HTMLElement {
       draw();
     };
 
-    this._three = { renderer, scene, cam, ro, canvas3d, onCtxLost, onCtxRestored, onOrient, onPick, onDown, onMove, onUp, onCancel, syncBulk, bulkDisposables: [bulkRingGeo, bulkRingMat] };
+    this._three = { shelfAnim, renderer, scene, cam, ro, canvas3d, onCtxLost, onCtxRestored, onOrient, onPick, onDown, onMove, onUp, onCancel, syncBulk,
+      // Hors scène au démontage : à libérer explicitement
+      bulkDisposables: [bulkRingGeo, bulkRingMat, metalEnv, caveEnv, ...Object.values(mats), ...Object.values(capMats),
+        ...Object.values(fadedMats), ...Object.values(wineInMats)] };
+    shelfAnim?.resume();
     if (this._bulkMode && this._bulkSel?.size) syncBulk();
 
     if (glCtx.isContextLost?.()) {
@@ -11299,15 +12083,6 @@ class MillesimeCard extends HTMLElement {
     );
   }
 
-  _shade(hex, pct) {
-    // Éclaircit (pct>0) ou assombrit (pct<0) une couleur hex
-    const n = parseInt(hex.slice(1), 16);
-    const r = Math.min(255, Math.max(0, (n >> 16) + Math.round(2.55 * pct)));
-    const g = Math.min(255, Math.max(0, ((n >> 8) & 255) + Math.round(2.55 * pct)));
-    const b = Math.min(255, Math.max(0, (n & 255) + Math.round(2.55 * pct)));
-    return "#" + ((r << 16) | (g << 8) | b).toString(16).padStart(6, "0");
-  }
-
   // ── Listeners carte ────────────────────────────────────────────────────────────
 
   _bindCardListeners(data, wines) {
@@ -11321,66 +12096,25 @@ class MillesimeCard extends HTMLElement {
       s.addEventListener("pointerdown", (e) => { this._lastPT = e.pointerType || "mouse"; }, true);
     }
 
-    s.getElementById("btn-history")?.addEventListener("click", () => this._openModal("history"));
-
-    // Carte des vins : le bouton bascule, et revient à la vue d'où l'on vient.
-    // La carte n'est pas mémorisée dans localStorage : c'est une exploration,
-    // pas un mode d'affichage quotidien — on retrouve sa cave au rechargement.
-    s.getElementById("btn-map")?.addEventListener("click", () => {
-      if (this._view === "map") {
-        this._view = this._viewBeforeMap || "2d";
-      } else {
-        this._viewBeforeMap = this._view;
-        this._view = "map";
-        this._mapLevel = "world";
-        this._mapEnsureGeo();
-      }
-      this._render();
-    });
     if (this._view === "map") this._bindMapListeners(s);
 
-    // Bouton « À ouvrir » → ouvre la page modale de sélection d'occasion
-    s.getElementById("btn-open-page")?.addEventListener("click", () => this._openModal("openpage"));
-    s.getElementById("env-temp")?.addEventListener("click", () => {
-      const ent = this._data?.cellar?.temp_entity;
-      if (ent) this._openModal("envhistory", { entity: ent, kind: "temperature" });
-    });
-    s.getElementById("env-humid")?.addEventListener("click", () => {
-      const ent = this._data?.cellar?.humid_entity;
-      if (ent) this._openModal("envhistory", { entity: ent, kind: "humidity" });
-    });
-    s.getElementById("btn-bulk-mode")?.addEventListener("click", () => this._toggleBulkMode());
     this._bindBulkBar();
 
-    // v7.0.1 : le sélecteur de vue vit dans ⚙️ Options ; le header ouvre le Sommelier IA
-    s.getElementById("btn-sommelier-top")?.addEventListener("click", () => this._openModal("sommelier"));
-    s.getElementById("btn-options")?.addEventListener("click", () => this._openModal("options"));
-    s.getElementById("btn-bottlelist")?.addEventListener("click", () => this._openModal("bottlelist"));
-    s.getElementById("btn-racklist")?.addEventListener("click", () => this._openModal("racklist"));
-    s.getElementById("btn-journal")?.addEventListener("click", () => this._openModal("journal"));
-    // v7.1.0 : menu « ➕ Ajouter » (fusion + Casier / + Vin) — les items gardent
-    // leurs ids historiques, donc leurs handlers d'ouverture restent inchangés.
-    const addMenu = s.getElementById("add-menu");
-    s.getElementById("btn-add-main")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (addMenu) addMenu.hidden = !addMenu.hidden;
-    });
-    addMenu?.querySelectorAll(".add-mi").forEach(mi =>
-      mi.addEventListener("click", () => { addMenu.hidden = true; }));
-    s.addEventListener("click", (e) => {
-      if (addMenu && !addMenu.hidden && !e.composedPath().includes(s.getElementById("btn-add-main")))
-        addMenu.hidden = true;
-    });
     s.getElementById("sel-cellar")?.addEventListener("change", (e) => this._switchCellar(e.target.value));
-    s.getElementById("btn-add-rack")?.addEventListener("click",   () => this._openModal("rack"));
 
-    s.getElementById("btn-add-bottle")?.addEventListener("click", () => {
-      if (!data.cellar.racks.length) {
-        this._showToast("error", "Créez d'abord un casier !");
-        return;
-      }
-      this._openModal("bottle");
-    });
+    // En-tête v8.0.0 : un seul écouteur pour les cases, les boutons et les deux menus,
+    // posé une fois pour toutes (le shadowRoot survit aux rendus)
+    if (!this._hdrBound) {
+      this._hdrBound = true;
+      s.addEventListener("click", (e) => {
+        const path = e.composedPath();
+        const find = (attr) => path.find((el) => el.dataset && attr in el.dataset && el.closest?.(".header"));
+        const opener = find("menu")?.dataset.menu;
+        s.querySelectorAll(".add-menu").forEach((m) => { m.hidden = m.dataset.menuOf !== opener || !m.hidden; });
+        const act = find("act")?.dataset.act;
+        if (act) this._headerAct(act);
+      });
+    }
 
     s.querySelectorAll(".dot").forEach((dot) => {
       const wineId = dot.dataset.wineId;
@@ -11693,8 +12427,6 @@ const CARD_CSS = `<style>
 @keyframes pulse-anim { 0%,100%{opacity:0.3} 50%{opacity:0.8} }
 
 .header {
-  display:flex; align-items:center; gap:clamp(10px,1.5cqi,14px);
-  padding:clamp(12px,1.7cqi,16px) clamp(14px,2.4cqi,22px) clamp(10px,1.4cqi,13px);
   background:linear-gradient(160deg,color-mix(in srgb,var(--card-background-color,#111) 75%,var(--header-accent,#C0392B) 25%) 0%,var(--card-background-color,#111) 100%);
   border-bottom:1px solid var(--border); position:relative;
 }
@@ -11702,15 +12434,12 @@ const CARD_CSS = `<style>
   content:''; position:absolute; bottom:0; left:14px; right:14px; height:1px;
   background:linear-gradient(90deg,transparent,var(--header-accent,var(--red))44,transparent);
 }
-/* Logo + nom empilés à gauche, centrés verticalement sur la hauteur des deux lignes */
-.header-left { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; flex-shrink:0; }
 .header-glass {
   width:clamp(28px,3.7cqi,34px);
   filter:drop-shadow(0 0 8px rgba(192,57,43,0.7));
   animation:float-anim 3s ease-in-out infinite;
 }
 @keyframes float-anim { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-3px)} }
-.header-meta { text-align:center; }
 .header-name { font-family:var(--font-serif); font-size:clamp(0.85em,2.4cqi,1.25em); color:var(--cream); line-height:1.2; }
 .cellar-select {
   font-family:var(--font-serif); font-size:clamp(0.85em,2.4cqi,1.25em); color:var(--cream); line-height:1.2;
@@ -11719,59 +12448,52 @@ const CARD_CSS = `<style>
 }
 .cellar-select:focus { outline:none; border-bottom-color:var(--accent); }
 .cellar-select option { background:#241a1a; color:#f0e6d2; }
-.header-tagline { font-size:clamp(0.55em,1.3cqi,0.74em); color:var(--red); text-transform:uppercase; letter-spacing:1.5px; margin-top:1px; }
-/* Colonne droite : stats en haut, boutons en dessous */
-.header-right { display:flex; flex-direction:column; gap:7px; flex:1; min-width:0; }
-/* Stats et actions : MÊME grille (3 colonnes égales + colonne icône à droite) → alignement parfait */
-/* v7.1.0 : hauteur de référence UNIQUE pour les DEUX rangées du header — la
-   rangée d'actions se cale sur la hauteur des pilules de compteurs. */
-.header-right { --hdrh: clamp(40px, 7.2cqi, 46px); }
-.header-stats   { display:grid; grid-template-columns:1fr 1fr 1fr 56px 40px; gap:5px; align-items:stretch; grid-auto-rows:var(--hdrh); }
-.header-actions { display:grid; grid-template-columns:1fr 1fr 1fr 40px; gap:5px; align-items:stretch; grid-auto-rows:var(--hdrh); }
-.header-stats > *, .header-actions > * { height:var(--hdrh); box-sizing:border-box; }
-.btn-options-top, .btn-journal-top { width:40px; display:flex; align-items:center; justify-content:center; font-size:clamp(1.0em,2cqi,1.25em); }
-.btn-journal-top { position:relative; }
-.journal-pending-dot {
-  position:absolute; top:2px; right:2px; min-width:14px; height:14px; padding:0 3px;
-  border-radius:999px; background:#F0C850; color:#181209;
-  font-size:9.5px; font-weight:800; line-height:14px; text-align:center;
-  box-shadow:0 1px 3px rgba(0,0,0,0.6); pointer-events:none;
-}
-.stat { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:5px 6px; background:var(--bg-2); border-radius:8px; border:1px solid var(--border); }
-.stat-value { font-size:clamp(1.05em,2.1cqi,1.5em); font-weight:700; color:var(--cream); font-family:var(--font-serif); line-height:1; }
-.stat-label { font-size:clamp(0.54em,0.95cqi,0.66em); color:var(--muted); text-transform:uppercase; letter-spacing:1px; margin-top:2px; }
-.stat-clickable { cursor:pointer; transition:all 0.15s; }
-.stat-clickable:hover { background:var(--bg-3); border-color:var(--header-accent,var(--red)); }
-.stat-clickable:active { transform:scale(0.97); }
-.btn-rack {
-  height:var(--hdrh); box-sizing:border-box; width:100%; min-width:0;
-  display:flex; align-items:center; justify-content:center; gap:5px;
-  background:#2BA5C7; color:#fff; border:none; border-radius:8px;
-  font-size:clamp(0.82em,1.4cqi,1.0em); font-weight:600; padding:0 6px; white-space:nowrap; cursor:pointer;
-  transition:filter 0.15s;
-}
-.btn-rack:hover { filter:brightness(1.1); }
 .hdr-ico { flex:0 0 auto; width:clamp(14px,2.6cqi,17px); height:auto; }
-/* v7.1.0 : la couleur signe les FONCTIONS DU VIN — À ouvrir et Sommelier en
-   rouge Millésime, Ajouter (action générique) en gris moyen */
-.btn-open-top { background:#7B1D2E; }
-.btn-open-top--active { box-shadow:inset 0 0 0 2px #d8b25c; }   /* filtre occasion actif */
-.btn-sommelier { background:#7B1D2E; }
 .add-wrap { position:relative; min-width:0; }
-.btn-add { background:#4a4f57; }
 .add-menu {
   position:absolute; top:calc(var(--hdrh) + 5px); right:0; z-index:30; min-width:150px;
   background:var(--bg-2); border:1px solid var(--border); border-radius:11px; padding:5px;
   box-shadow:0 10px 26px rgba(0,0,0,0.45);
 }
-.add-mi {
-  display:flex; align-items:center; gap:8px; width:100%; padding:11px 12px; border:none;
-  background:transparent; color:var(--cream); font-size:0.92em; border-radius:8px; cursor:pointer; text-align:left;
-}
-.add-mi:hover { background:var(--bg-3); }
 
 /* ── Ligne d'options repliable (sous le verre du logo) ── */
 /* Zone de progression « Compléter les fiches » (sous l'en-tête) */
+/* ── En-tête v8.0.0 : la cave et ses capteurs, puis cases et boutons sur la même grille ── */
+.header { display:block; padding:4px 14px 12px; }
+.h2-top { display:flex; align-items:center; gap:10px; height:44px; }
+.h2-name { flex:0 1 auto; display:flex; align-items:center; gap:7px; min-width:0; }
+.h2-name .header-glass { flex:0 0 auto; width:16px; animation:none; display:block; }
+.h2-name .header-name { font-size:1.12em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.h2-name .cellar-select { flex:0 1 auto; min-width:0; text-overflow:ellipsis; }
+.h2-envs { flex:0 0 auto; display:flex; gap:2px; margin-left:auto; }
+.h2-env { min-height:44px; padding:0 5px; border:0; background:none; font:inherit; cursor:pointer; }
+.h2-env .env-value { font-family:inherit; font-size:0.86em; font-weight:500; color:var(--cream); opacity:0.82; }
+.h2-more { flex:0 0 auto; margin:0 -11px 0 -8px; }
+.h2-name + .h2-more { margin-left:auto; }
+.h2-dots { position:relative; width:44px; height:44px; display:flex; align-items:center; justify-content:center; border:0; border-radius:10px; background:none; color:var(--cream); cursor:pointer; }
+.h2-row { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; }
+.h2-row + .h2-row { margin-top:8px; }
+.h2-stat, .h2-act { width:100%; min-width:0; box-sizing:border-box; border-radius:10px; color:var(--cream); font:inherit; cursor:pointer; }
+.h2-stat { position:relative; height:52px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; padding:0 4px; border:0; background:color-mix(in srgb, var(--cream) 7%, transparent); }
+.h2-stat b { height:1.2em; font-family:var(--font-serif); font-size:1.2em; line-height:1.2em; white-space:nowrap; }
+.h2-stat--ico b { font-family:inherit; }
+.h2-stat span { font-size:0.76em; line-height:1; opacity:0.76; }
+.h2-stat.on { color:#F0C850; box-shadow:inset 0 0 0 1px #C9A84C; }
+.h2-dot { position:absolute; top:3px; right:3px; min-width:17px; height:17px; padding:0 4px; box-sizing:border-box; border-radius:9px; background:#C9A84C; color:#1a1008; font-style:normal; font-size:0.72em; font-weight:700; line-height:17px; text-align:center; }
+.h2-act { height:44px; display:flex; align-items:center; justify-content:center; gap:7px; padding:0 6px; border:1px solid var(--border); background:var(--bg-2); font-size:0.96em; font-weight:600; white-space:nowrap; transition:background 0.15s; }
+.h2-act svg { flex:0 0 auto; }
+.h2-act--wine { background:#7B1D2E; border-color:#7B1D2E; color:#fff; }
+.h2-act--lit { background:rgba(201,168,76,0.22); border-color:#C9A84C; color:#F0C850; }
+.h2-menu { top:46px; right:4px; min-width:218px; }
+.h2-mi { display:flex; align-items:center; gap:11px; width:100%; min-height:44px; padding:0 12px; border:0; border-radius:8px; background:none; color:var(--cream); font:inherit; font-size:0.98em; text-align:left; cursor:pointer; }
+.h2-mi b { margin-left:auto; font-size:0.8em; font-weight:600; color:#F0C850; }
+.h2-act:hover, .h2-stat:hover { filter:brightness(1.15); }
+.h2-dots:hover, .h2-mi:hover { background:var(--bg-3); }
+.header button:focus-visible { outline:2px solid #C9A84C; outline-offset:1px; }
+.h2-acts .add-menu { top:49px; }
+.h2-menu, .h2-acts .add-menu { z-index:40; }
+@container mm (max-width: 340px) { .h2-row { gap:6px; } .h2-act { gap:5px; font-size:0.88em; padding:0 3px; } .h2-top { gap:4px; } .h2-env { padding:0 3px; } .h2-more { margin-left:-3px; } }
+@container mm (min-width: 640px) { .header { padding:6px 20px 14px; } .h2-stat { height:60px; } }
 #refresh-progress-zone { padding:0 14px; }
 #refresh-progress-zone .refresh-progress { margin:8px 0; }
 .seg3 { display:flex; flex:1; min-width:0; border:1px solid var(--border); border-radius:8px; overflow:hidden; background:var(--bg-2); }
@@ -11788,70 +12510,7 @@ const CARD_CSS = `<style>
 
 .mm-empty-hint { text-align:center; color:var(--muted); padding:24px 0; font-size:0.85em; }
 .mm-hint { font-size:0.66em; font-style:italic; color:#c8c8c8; margin-top:9px; line-height:1.4; }
-.btn-primary, .btn-secondary {
-  padding:clamp(7px,1.2cqi,9px) clamp(12px,2cqi,15px); border-radius:8px; border:none;
-  font-family:var(--font-sans); font-size:clamp(0.85em,1.6cqi,1.05em); font-weight:600;
-  cursor:pointer; transition:all 0.15s; white-space:nowrap;
-}
-.btn-primary { background:var(--accent); color:#fff; }
-.btn-primary:hover { background:var(--accent-h); transform:translateY(-1px); }
-.btn-secondary { background:var(--bg-3); color:var(--cream); border:1px solid var(--border); }
-.btn-secondary:hover { background:var(--bg-4); }
-
-.btn-icon {
-  padding:0; min-width:clamp(32px,5cqi,40px); border-radius:8px;
-  border:1px solid var(--border); background:var(--bg-2);
-  color:var(--cream); font-size:clamp(1.08em,2.1cqi,1.25em); cursor:pointer; transition:all 0.15s;
-}
-.btn-icon:hover { background:var(--bg-3); }
-.view-select {
-  flex:1.8; min-width:0; padding:0 4px; border-radius:8px;
-  border:1px solid var(--border); background:var(--bg-2);
-  color:var(--cream); font-family:var(--font-sans); font-size:clamp(0.8em,1.6cqi,1.0em);
-  cursor:pointer; transition:all 0.15s;
-}
-.view-select:hover { background:var(--bg-3); }
-
-.env-row {
-  display:flex; gap:clamp(6px,1.2cqi,10px); align-items:stretch;
-  padding:clamp(6px,1.1cqi,9px) clamp(14px,2.4cqi,22px);
-  background:var(--bg-1); border-bottom:1px solid var(--border);
-}
-.env-box {
-  flex:1; display:flex; align-items:center; justify-content:center; gap:5px;
-  padding:7px 8px; min-height:34px; box-sizing:border-box;
-  background:var(--bg-2); border-radius:8px; border:1px solid var(--border);
-}
 .env-value { font-size:clamp(0.92em,1.7cqi,1.1em); font-weight:700; color:var(--cream); font-family:var(--font-serif); line-height:1; white-space:nowrap; }
-.env-clickable { cursor:pointer; transition:all 0.15s; }
-.env-clickable:hover { background:var(--bg-3); border-color:var(--header-accent,var(--red)); }
-.env-clickable:active { transform:scale(0.97); }
-.env-empty { opacity:0.5; }
-.env-bulk-btn { flex:0 0 auto; padding:7px 11px; color:var(--cream); font-family:inherit; }
-.env-bulk-btn--active { background:rgba(201,168,76,0.22); border-color:#C9A84C; }
-.env-bulk-btn--active .env-value { color:#F0C850; }
-/* Bouton « À ouvrir » (même gabarit que les zones T°/hygro) */
-.env-open-active .env-open-label { color:#fff; }
-.filters {
-  display:flex; gap:clamp(8px,1.5cqi,14px); padding:clamp(8px,1.5cqi,11px) clamp(14px,2.4cqi,22px);
-  background:var(--bg-1); border-bottom:1px solid var(--border);
-}
-.filter-group { display:flex; flex-direction:column; gap:4px; flex:1; }
-.filter-label {
-  font-size:clamp(0.7em,1.5cqi,0.95em); color:var(--muted); text-transform:uppercase;
-  letter-spacing:1.5px; text-align:center;
-}
-.filter-select {
-  width:100%; padding:6px 28px 6px 10px; border-radius:8px;
-  border:1px solid var(--border); background:var(--bg-2);
-  color:var(--cream); font-family:var(--font-sans); font-size:clamp(0.92em,1.7cqi,1.12em);
-  cursor:pointer; outline:none; -webkit-appearance:none; appearance:none;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%235A5A5A'/%3E%3C/svg%3E");
-  background-repeat:no-repeat; background-position:right 10px center;
-  min-height:36px;
-}
-.filter-select:focus { border-color:var(--accent); }
-.filter-select option { background:var(--bg-1); color:var(--cream); }
 
 .cellar { padding:12px 14px; display:flex; flex-direction:column; gap:2px; }
 .empty-state { text-align:center; padding:44px 20px; }
@@ -11868,7 +12527,6 @@ const CARD_CSS = `<style>
   border-radius:10px 10px 0 0; padding:8px 9px; min-height:0;
 }
 .rack-counters { display:flex; flex-direction:column; align-items:flex-end; gap:1px; min-width:24px; }
-.mm-label--sm { font-size:0.82em; opacity:0.85; }
 .type-count { font-size:clamp(0.69em,1.1cqi,0.85em); font-weight:700; display:block; }
 .rack-actions { display:flex; flex-direction:column; gap:3px; margin-left:2px; }
 .icon-btn { background:none; border:none; cursor:pointer; font-size:clamp(0.85em,1.5cqi,1.05em); padding:2px; opacity:0.3; color:var(--cream); transition:opacity 0.15s; line-height:1; }
@@ -11996,6 +12654,9 @@ const CARD_CSS = `<style>
   letter-spacing:0.5px; pointer-events:none; backdrop-filter:blur(3px);
   white-space:nowrap;
 }
+.t3-badge--tap { pointer-events:auto; cursor:pointer; }
+.t3-badge, .t3-rail { transition:opacity 0.2s; }
+.t3-badge.t3-off, .t3-rail.t3-off { opacity:0; pointer-events:none; }
 .t3-badge b { color:var(--accent); font-family:var(--font-serif); font-size:1.2em; }
 .t3-badge span { color:var(--on-glass-dim); font-size:0.9em; }
 .t3-rail {
@@ -12014,10 +12675,6 @@ const CARD_CSS = `<style>
   font-size:clamp(0.69em,1.4cqi,0.92em); font-weight:600; color:var(--gold); letter-spacing:2px; text-transform:uppercase;
 }
 .rack-pct { color:var(--wood-lt); font-size:clamp(0.62em,1.0cqi,0.78em); }
-
-/* ─── Footer détail : 4 boutons ─── */
-.mm-footer-detail { gap:5px; flex-wrap:wrap; }
-.mm-footer-detail .mm-btn { flex:1; min-width:0; font-size:0.77em; padding:7px 6px; }
 
 
 /* ─── Historique valeur ─── */
@@ -12062,35 +12719,11 @@ const CARD_CSS = `<style>
   /* Les bouteilles/pastilles se réduisent désormais en continu (clamp cqi) :
      plus besoin de forcer une hauteur en pixels par palier. */
   .dot-lbl { font-size:0.69em; letter-spacing:0; }
-  .header { padding:7px 8px 6px; gap:7px; }
-  .env-row { padding:5px 8px; gap:5px; }
-  .env-value { font-size:0.85em; }
-  .header-glass { width:22px; }
-  .header-name { font-size:0.69em; }
-  .stat-value { font-size:0.92em; }
-  .stat { padding:3px 4px; }
-  .btn-primary, .btn-secondary { font-size:0.77em; padding:5px 7px; }
-  .filter-select { font-size:0.85em; min-height:30px; padding:4px 24px 4px 8px; }
   .rack-label { font-size:0.54em; letter-spacing:1px; padding:3px 8px; }
 }
 /* Palier « très étroit » : petits téléphones / colonnes serrées */
 @container mm (max-width: 360px) {
   .cellar { padding:5px 4px; }
-  .header { padding:6px 7px 5px; gap:5px; }
-  .env-row { padding:4px 7px; gap:4px; }
-  .env-bulk-lbl { display:none; }
-  .env-bulk-btn { padding:5px 8px; }
-  .env-open-label { font-size:0.72em; }
-  .header-tagline { display:none; }            /* gain de hauteur, le nom suffit */
-  .header-glass { width:20px; }
-  .header-name { font-size:0.62em; }
-  .stat-value { font-size:0.82em; }
-  .stat-label { font-size:0.5em; }
-  .stat { padding:3px; }
-  .ha-icons { gap:3px; }
-  .btn-icon { min-width:28px; font-size:1em; }
-  .btn-primary, .btn-secondary { font-size:0.72em; padding:5px; }
-  .filters { padding:6px 8px; gap:6px; }
 }
 
 /* ─── v7.5.0 : vue carte ───────────────────────────────────────────────────
@@ -12155,7 +12788,6 @@ const CARD_CSS = `<style>
 .pp-head, .tm-head { font-size:clamp(0.64em,1.2cqi,0.76em); font-weight:600; letter-spacing:0.12em;
   text-transform:uppercase; color:var(--muted); }
 .tm-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
-.tm-sub { letter-spacing:0; text-transform:none; font-weight:400; }
 .pp-grid { position:relative; display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
 .pp-dot { position:relative; aspect-ratio:1.9; border-radius:5px; border:0; padding:0; cursor:pointer;
   background:#C0392B; display:flex; align-items:center; justify-content:center; }
@@ -12272,12 +12904,6 @@ const CARD_CSS = `<style>
 .ms-pp { font-size:clamp(0.72em,1.35cqi,0.85em); color:#E0B080; }
 .ms-note { font-size:clamp(0.72em,1.35cqi,0.85em); color:var(--muted); line-height:1.5; }
 
-/* Le bouton 🌍 prend place dans la ligne des STATISTIQUES, pas dans celle des
-   actions : à 393 px, une cinquième action tronquait « Sommelier ». */
-.btn-map-top { width:56px; display:flex; align-items:center; justify-content:center;
-  font-size:clamp(1.5em,3.1cqi,1.9em); }
-.btn-map-top.on { background:rgba(192,57,43,0.22); box-shadow:inset 0 0 0 2px #C9A84C; }
-
 @container mm (max-width: 760px) {
   .map-split { flex-direction:column; }
   .map-side { width:100%; border-left:0; border-top:1px solid var(--border); }
@@ -12286,8 +12912,6 @@ const CARD_CSS = `<style>
   .pp-tip { width:190px; }
 }
 @container mm (max-width: 560px) {
-  .header-stats { grid-template-columns:1fr 1fr 1fr 46px 40px; }
-  .btn-map-top { width:46px; font-size:clamp(1.25em,5.2cqi,1.5em); }
   .map-legend { position:static; border-radius:0; border:0; border-top:1px solid var(--border); }
   .pp-grid { grid-template-columns:repeat(5,1fr); }
   .me-row { grid-template-columns:48px 1fr auto; }
@@ -12389,6 +13013,77 @@ const MODAL_CSS = `
 }
 .env-range-btn:hover { color:var(--mm-text); }
 .env-range-btn.active { background:var(--mm-accent); color:#fff; border-color:var(--mm-accent); }
+/* Personnalisation de l'en-tête (la fenêtre vit hors du shadowRoot : styles propres) */
+.cz-l { font-weight:600; font-size:1.02em; margin:4px 0 4px; }
+.ico-choices + .cz-hint, .cz-grid + .cz-hint { margin-top:10px; }
+.cz-hint { font-size:0.86em; line-height:1.45; color:color-mix(in srgb, var(--mm-text) 68%, transparent); margin-bottom:12px; }
+.cz-hint + .cz-l { margin-top:22px; }
+.cz-slots { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin-bottom:12px; }
+.cz-slots .h2-stat { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; height:70px; border:1px solid var(--mm-border); border-radius:12px; background:var(--mm-bg0); color:var(--mm-text); font:inherit; cursor:pointer; }
+.cz-slots .h2-stat b { font-size:1.35em; line-height:1; }
+.cz-slots .h2-stat span { font-size:0.84em; }
+.cz-slots .h2-dot { display:none; }
+.cz-slots [aria-pressed="true"] { border-color:#C9A84C; box-shadow:0 0 0 1px #C9A84C; }
+.cz-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+.cz-opt { min-height:46px; display:flex; align-items:center; gap:9px; padding:0 11px; border:1px solid var(--mm-border); border-radius:10px; background:none; color:var(--mm-text); font:inherit; font-size:0.93em; text-align:left; cursor:pointer; }
+.cz-opt.sel { border-color:#C9A84C; background:rgba(201,168,76,0.16); }
+.cz-opt b { margin-left:auto; min-width:20px; height:20px; border-radius:10px; background:#C9A84C; color:#1a1008; font-size:0.8em; line-height:20px; text-align:center; }
+/* Fenêtre de recherche */
+.gs-bar { position:relative; padding:12px 20px 0; }
+.gs-input {
+  width:100%; box-sizing:border-box; height:46px; padding:0 44px 0 14px; border-radius:10px;
+  background:var(--mm-bg3); border:1px solid var(--mm-border); color:var(--mm-text);
+  font-family:inherit; font-size:16px; outline:none; -webkit-appearance:none; appearance:none;   /* 16px : pas de zoom iOS */
+}
+.gs-input::-webkit-search-cancel-button { display:none; }
+.gs-input::placeholder { color:var(--gs-soft); }
+.gs-input:focus { border-color:var(--mm-accent); }
+.gs-clear { position:absolute; right:22px; top:13px; width:44px; height:44px; border:0; background:none; color:var(--gs-soft); font-size:15px; cursor:pointer; }
+.gs-clear[hidden] { display:none; }
+.mm-body.gs-body { flex:0 1 auto; height:min(560px, 62vh); }   /* hauteur fixe : la fenêtre ne saute pas pendant la saisie */
+.gs-bar, .gs-body { --gs-soft:color-mix(in srgb, var(--mm-text) 68%, transparent); }
+.gs-count { font-size:0.86em; color:var(--gs-soft); margin-bottom:4px; }
+/* Les vins trouvés sont debout sur une clayette, l'étiquette du casier dessous */
+.gs-shelf { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); row-gap:2px; margin:-26px -6px 0; }
+.gs-fill { display:none; }
+.gs-fill--3 { display:block; }
+.gs-item { position:relative; min-width:0; display:flex; flex-direction:column; align-items:center; padding:0; border:0; background:none; color:var(--mm-text); font:inherit; }
+button.gs-item { cursor:pointer; }
+.gs-open, .gs-shelf--types .gs-item { background:radial-gradient(ellipse 46% 44% at 50% 66%, rgba(255,228,176,0.30), rgba(255,228,176,0.08) 60%, transparent 100%); }
+.gs-open { position:relative; width:100%; display:flex; justify-content:center; align-items:flex-end; padding:0; border:0; background-color:transparent; cursor:pointer; }
+.gs-bt { display:block; height:222px; width:auto; aspect-ratio:1.36 / 4.5; object-fit:contain; margin-bottom:-4px; position:relative; z-index:1; filter:drop-shadow(5px 3px 5px rgba(0,0,0,0.45)); }
+.gs-bt--2d { display:flex; align-items:flex-end; }
+.gs-bt--2d svg { width:100% !important; }
+.gs-plank { display:block; width:100%; height:15px; background:linear-gradient(180deg,#E9CDA0 0,#DDB981 5px,#B8905C 5px,#9A7446 100%); }
+.gs-qty { position:absolute; right:8px; bottom:8px; z-index:2; min-width:26px; padding:2px 6px; box-sizing:border-box; border-radius:12px; background:var(--mm-bg1,#1c1614); color:var(--mm-text); border:1px solid var(--mm-border); font-size:0.82em; font-weight:700; text-align:center; }
+.gs-plate { position:relative; z-index:2; margin-top:-12px; max-width:calc(100% - 14px); min-height:26px; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; box-sizing:border-box; border:1px solid #b9ab8f; border-radius:3px; background:linear-gradient(180deg,#f7f1e6,#e6dac3); color:#2E2115; font:inherit; font-size:0.8em; font-weight:700; cursor:pointer; box-shadow:0 2px 4px rgba(0,0,0,0.4); }
+.gs-plate::after { content:""; position:absolute; inset:-10px -6px; }   /* zone tactile plus large */
+.gs-plate span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gs-plate b { flex:0 0 auto; color:#7B1D2E; }
+.gs-plate--off { cursor:default; opacity:0.7; }
+.gs-cap { display:flex; flex-direction:column; gap:2px; width:100%; padding:9px 6px 0; box-sizing:border-box; border:0; background:none; color:inherit; font:inherit; text-align:center; cursor:pointer; }
+.gs-name { font-size:0.92em; font-weight:600; line-height:1.25; overflow-wrap:anywhere; }
+.gs-cap .gs-name { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+.gs-sub, .gs-why { font-size:0.82em; line-height:1.35; color:var(--gs-soft); }
+.gs-why { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.gs-shelf mark { background:rgba(201,168,76,0.34); color:var(--mm-text); border-radius:3px; padding:0 1px; }
+.gs-shelf--types { grid-template-columns:repeat(5, minmax(0, 1fr)); margin-bottom:20px; }
+.gs-shelf--types .gs-bt { height:min(178px, 46vw); }
+.gs-shelf--types .gs-name { font-size:0.8em; margin-top:7px; overflow-wrap:normal; }
+.gs-count { position:relative; z-index:2; margin-bottom:4px; }
+.gs-foot { padding:10px 20px 14px; border-top:1px solid var(--mm-border); }
+.gs-foot[hidden] { display:none; }
+.gs-foot .mm-btn { width:100%; min-height:44px; }
+@media (min-width:620px) { .gs-fill--3 { display:none; } .gs-fill--4 { display:block; } .gs-shelf:not(.gs-shelf--types) { grid-template-columns:repeat(4, minmax(0, 1fr)); } }
+.gs-open:focus-visible, .gs-plate:focus-visible, .gs-item:focus-visible, .gs-chip:focus-visible { outline:2px solid var(--mm-accent); outline-offset:2px; }
+.gs-sug { margin-bottom:14px; }
+.gs-sug-l { font-size:0.86em; color:var(--gs-soft); margin-bottom:6px; }
+.gs-chips { display:flex; flex-wrap:wrap; gap:8px; }
+.gs-chip { min-height:38px; padding:0 13px; display:inline-flex; align-items:center; border-radius:19px; border:1px solid var(--mm-border); background:var(--mm-bg3); color:var(--mm-text); font:inherit; font-size:0.92em; cursor:pointer; }
+.gs-chip:hover { border-color:var(--mm-accent); }
+.gs-chip--off { opacity:0.5; cursor:default; }
+.gs-none { display:flex; flex-direction:column; gap:10px; padding:18px 0; }
+.gs-none > span { color:var(--gs-soft); font-size:0.92em; }
 .vlist-search-wrap { padding:10px 20px 0; }
 .vlist-search {
   width:100%; box-sizing:border-box; padding:9px 12px; border-radius:9px;
@@ -12408,7 +13103,6 @@ const MODAL_CSS = `
 .sub-tab.active { background:var(--mm-accent); color:#fff; border-color:var(--mm-accent); }
 .sub-panel { display:none; }
 .sub-panel.active { display:block; }
-.sub-soon { text-align:center; padding:30px 8px; color:var(--mm-muted); font-size:0.9em; font-style:italic; }
 .occ-hint { font-size:0.82em; color:var(--mm-muted); margin-bottom:12px; line-height:1.4; }
 .occ-btns { display:flex; flex-wrap:wrap; gap:8px; }
 .occ-btn {
@@ -12516,6 +13210,7 @@ const MODAL_CSS = `
 .opt-gap-head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px; font-size:0.84em; color:var(--mm-text); }
 .opt-gap-head b { color:#C0392B; font-variant-numeric:tabular-nums; }
 .opt-gap input[type="range"] { width:100%; accent-color:#7B1D2E; }
+.opt-anim-head { margin-top:14px; }
 .opt-gap-hint { display:block; margin-top:5px; font-size:0.68em; color:var(--mm-muted); }
 .mm-opt-row { display:flex; align-items:center; gap:13px; min-width:0; }
 .mm-opt-tokens { font-size:0.72em; color:var(--mm-muted); text-align:center; padding:2px 4px 0; font-variant-numeric:tabular-nums; }
@@ -12596,7 +13291,6 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .rp-cb, .rel-cb { width:17px; height:17px; accent-color:#C9A84C; cursor:pointer; flex-shrink:0; }
 .rp-loc { font-weight:600; }
 .rp-meta { color:var(--mm-muted); font-size:0.82em; margin-left:auto; text-align:right; }
-.rp-act { margin-left:auto; color:#ff6b6b; font-size:0.84em; font-weight:600; }
 .rel-list { display:flex; flex-direction:column; gap:6px; max-height:195px; overflow-y:auto; padding-right:2px; }
 .rel-item {
   display:flex; align-items:center; gap:9px; padding:8px 10px;
@@ -12613,8 +13307,6 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .rel-price-hint { font-size:0.76em; color:var(--mm-muted); margin-top:4px; min-height:1.1em; }
 /* Filtres du Profil de garde (v7.0.1) */
 .apo-filters { display:flex; gap:8px; margin-bottom:12px; }
-/* ── Personnalisation des icônes (v7.1.0) ── */
-.ico-grp { font-size:0.78em; color:var(--mm-muted); letter-spacing:0.4px; margin:14px 0 7px; }
 .ico-choices { display:flex; gap:8px; }
 .ico-choice {
   position:relative; flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px;
@@ -12689,6 +13381,12 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .aroma-legend { font-size:0.66em; color:var(--mm-muted); text-align:center; margin-top:5px; line-height:1.35; }
 /* Accords v7 : modes + menu complet */
 .acc-mode, .som-mode { margin-bottom:12px; }
+.som-pane[hidden] { display:none; }
+/* Deuxième niveau de la fenêtre Sommelier : onglets soulignés, pour ne pas empiler trois rangées de boutons */
+.som-mode .seg3-btn:not(.active) { color:color-mix(in srgb, var(--mm-text) 78%, transparent); }
+.som-pane .sub-tabs { gap:0; border-bottom:1px solid var(--mm-border); }
+.som-pane .sub-tab { border:0; border-radius:0; background:none; min-height:44px; color:color-mix(in srgb, var(--mm-text) 72%, transparent); box-shadow:inset 0 0 0 transparent; }
+.som-pane .sub-tab.active { background:none; color:var(--mm-text); box-shadow:inset 0 -2px 0 #C9A84C; }
 .acc-ai-hint { display:flex; align-items:center; gap:8px; padding:9px 4px 2px; color:var(--mm-muted); font-size:0.8em; }
 .acc-menu-fields { display:flex; flex-direction:column; gap:4px; margin-bottom:10px; }
 .acc-menu-lbl { font-size:0.72em; color:var(--mm-muted); font-weight:600; margin-top:6px; }
@@ -12780,10 +13478,6 @@ select.mm-pick:focus { border-color:var(--mm-red); }
   padding:12px 20px; border-top:1px solid var(--mm-border);
   display:flex; gap:8px; justify-content:flex-end; align-items:center;
   flex-shrink:0; background:var(--mm-bg1);
-}
-.mm-sync-label {
-  font-size:0.85em; color:var(--mm-muted); margin-right:auto;
-  display:flex; align-items:center; gap:5px; cursor:pointer;
 }
 .mm-field  { margin-bottom:12px; }
 .mm-label  { display:block; font-size:0.77em; text-transform:uppercase; letter-spacing:1px; color:var(--mm-red); margin-bottom:4px; }

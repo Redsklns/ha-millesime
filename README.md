@@ -23,6 +23,7 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Cube en X à losange** : le cube en X avec un losange qui relie le milieu des côtés — douze compartiments, 4, 24, 60 ou 112 bouteilles
 - **Ordre des casiers** 🗄️ : ⚙️ Options › Casiers liste les casiers de chaque cave du haut vers le bas — ▲ ▼ pour les ranger, ⚙️ pour les régler
 - **Verrouillage de l'édition** 🔒 : masque les boutons Modifier / Déplacer / Supprimer sur la cave ; mémorisé pour votre compte Home Assistant, sur tous vos appareils
+- **Clayettes coulissantes** (3D) : touchez une clayette, elle avance vers vous comme la vraie ; touchez une bouteille, elle sort de son rang avant d'afficher ses informations. Vitesse au choix, ou désactivées, dans ⚙️ Options → Mode d'affichage
 - **Espacement des clayettes réglable** ↕️ (60–180 %, vue 3D) : slider dans ⚙️ Options → Mode d'affichage, appliqué en direct
 - **Glisser-déposer** (souris ET tactile) : déplacer une bouteille sur une case vide, ou la **permuter** avec une bouteille déjà en place — fonctionne même cave pleine
 - **Responsive par largeur de carte** (container queries) : la carte s'adapte à sa colonne, pas à l'écran — utilisable en pleine largeur, demi-colonne ou panneau latéral
@@ -30,11 +31,17 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - Vue mémorisée d'une session à l'autre, et configurable via YAML (`default_view`)
 - S'adapte au **thème** Home Assistant (clair / sombre)
 
+### En-tête
+- **Trois cases au choix** : bouteilles, casiers, valeur, à boire, places libres, carte des vins, journal ou sélection multiple — ⚙️ Options → 🎨 Personnalisation, mémorisé pour votre compte Home Assistant. Le reste est dans le menu ⋯
+- **Température et humidité** de la cave, à toucher pour leur historique
+
 ### Gestion des vins
+- **Recherche dans la cave** 🔎 : un mot, une année, une région, un cépage, un plat, un mot de vos notes… Les vins trouvés s'affichent en bouteilles debout, et s'éclairent dans la cave d'un toucher
 - **Ajout par photo** 📷 : l'IA lit l'étiquette et remplit automatiquement la fiche
 - **Recherche par nom** : trouvez n'importe quel vin (nom, producteur, appellation, région, millésime)
-- **Estimation de prix** automatique et suivi de la **valeur de la cave** dans le temps (graphique)
-- **Formats** : 75 cl, magnum, demi… chaque bouteille rendue à l'échelle dans son emplacement
+- **Estimation de prix** et suivi de la **valeur de la cave** dans le temps (graphique) : le relevé se fait tout seul à chaque changement
+- **Degré d'alcool** : saisi à la main, ou lu sur l'étiquette par l'IA
+- **Formats** : 75 cl, 50 cl, magnum, demi… chaque bouteille rendue à l'échelle dans son emplacement
 - **Coup de cœur** ⭐, commentaire par bouteille, fenêtre de dégustation (✅ à boire / ⏳ trop tôt / 🔴 passé l'apogée)
 - **Anti-doublon** : impossible de placer deux bouteilles au même emplacement
 - **Déplacement d'un casier entier** 📦 en un clic
@@ -42,7 +49,7 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Accords mets/vin** 🍽️ : ~900 plats classés par ordre alphabétique — pièces de boucherie nommées (côte de bœuf, onglet, araignée de porc…), poissons, fromages, recettes du monde — plus recherche libre et renfort IA
 
 ### Sommelier IA
-- **Boutons 🍾 À ouvrir et 🍷 Sommelier** directement dans l'en-tête (rouge Millésime), bouton **➕ Ajouter** unifié (vin ou casier), **icônes personnalisables** dans ⚙️ Options → 🎨 Personnalisation
+- **Bouton Sommelier** dans l'en-tête : une seule fenêtre pour choisir quoi ouvrir (accords, envie, apogée, occasions) et quoi acheter (conseil d'achat, opportunité en magasin). Icône au choix dans ⚙️ Options → 🎨 Personnalisation
 - **Accord sur le repas complet** 🍷 : entrée / plat / dessert → l'IA choisit 1 à 2 bouteilles **de votre cave** qui couvrent tout le menu, avec conseils de service — et les met en surbrillance dans la cave
 - **« Envie de… »** 🍷 : envie d'un bon vin, tout simplement ? Choisissez le **profil aromatique** et/ou la **structure du moment** (Tannique, Souple, Corsé, Léger…), le sommelier propose **une seule bouteille** de la cave au bon profil et à la bonne apogée — **prix affiché** pour trancher. Repli local sans IA
 - **Conseil d'achat** 🛒 : audit de l'équilibre de la cave (styles, trous et embouteillages d'apogée) et 5 suggestions précises sous budget, avec région prioritaire facultative
@@ -148,6 +155,25 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 ## 📝 Changelog
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
+
+### [8.0.0] — 2026-12
+La version de Noël : une cave qui s'ouvre sous vos doigts.
+
+- ✨ **Clayettes coulissantes (vue 3D)** — touchez une clayette, sa plaque ou son étiquette : elle coulisse vers vous, le reste de la cave s'assombrit. Touchez une bouteille : sa clayette s'ouvre, la bouteille se soulève de son berceau et s'avance, puis ses informations s'affichent. Rang du fond, pile, vitrine, casier en X ou à losange : chaque bouteille sort comme dans une vraie cave. « Localiser » ouvre la clayette du vin s'il n'est que sur une seule. Vitesse lente ou rapide, ou animation coupée, dans ⚙️ Options → Mode d'affichage
+- ✨ **Bouteilles 3D plus réalistes** — verre sombre et brillant pour les rouges et les effervescents, robe translucide pour les blancs, les rosés et les liquoreux, capsules métallisées, vin rempli jusque sous la capsule
+- ✨ **Recherche dans toute la cave** — bouton « Chercher » : un ou plusieurs mots dans n'importe quel ordre, sans se soucier des accents ni d'une faute de frappe. Nom, année, région, cépage, casier, format, plat, arôme, notes personnelles… Les vins trouvés apparaissent en bouteilles debout sur une clayette, et un bouton les éclaire tous dans la cave
+- ✨ **Un en-tête plus simple, et à votre goût** — trois boutons (Chercher, Sommelier, Ajouter) et trois cases que vous choisissez dans ⚙️ Options → 🎨 Personnalisation. Tout le reste est dans le menu ⋯
+- ✨ **Sommelier et « À ouvrir » réunis** — une seule fenêtre : que boire ce soir, et quoi acheter
+- ✨ **Degré d'alcool** (demandé par fafane84) — sur la fiche, l'aperçu, dans la recherche et l'export CSV. L'IA le lit sur l'étiquette ; par le nom, elle ne le donne que si elle connaît ce millésime, sans jamais l'inventer
+- ✨ **Format 50 cl — 5 dl** (demandé par david_1975)
+- ✨ **La valeur de la cave se relève toute seule** à chaque changement, un point par jour. Le bouton « Enregistrer la valeur » reste disponible
+- 🐛 **« Touchez ailleurs pour revenir »** — après « Localiser », toucher ailleurs ne faisait rien : la cave restait grisée. C'est réparé, et un bouton « Tout voir » apparaît
+- 🐛 Bouchon de la bordelaise : le liège dépassait la capsule d'un millimètre
+- 🐛 Glisser-déposer en 3D : la bouteille déposée pivotait légèrement quand le serveur confirmait, et se posait au mauvais rang sur une clayette profonde
+- 🐛 Export CSV : le format propre à une bouteille (magnum d'un vin en 75 cl) n'était pas repris
+- 🐛 Le service `update_bottle` effaçait le commentaire et le format d'une bouteille en la déplaçant
+- 🔧 Réglages du compte : un appareil resté ouvert n'efface plus un réglage fait entre-temps sur un autre
+- 🔧 Ménage : fonctions et styles qui ne servaient plus retirés de la carte et du serveur
 
 ### [7.6.4] — 2026-12
 Vos notes, là où vous regardez.

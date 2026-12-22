@@ -42,7 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "7.6.4"
+VERSION   = "8.0.0"
 _SAVE_LOCK = threading.Lock()
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
@@ -54,8 +54,6 @@ GEMINI_VISION_MODEL    = "gemini-3.5-flash-lite"  # repli vision rapide (multimo
 GEMINI_TEXT_FALLBACK   = "gemini-2.5-flash"       # repli stable
 GEMINI_VISION_FALLBACK = "gemini-2.5-flash"
 GEMINI_BASE_URL    = "https://generativelanguage.googleapis.com/v1beta/models/"
-# Alias pour compatibilité
-GEMINI_MODEL = GEMINI_TEXT_MODEL
 
 # Ordre de PRÉFÉRENCE : à la découverte, on retient les modèles réellement
 # disponibles pour la clé API, du meilleur ratio vitesse/coût au repli stable.
@@ -629,11 +627,6 @@ def _reorder_racks(racks: list[dict], rack_ids) -> list[dict]:
     return out
 
 
-def _all_racks(d: dict) -> list[dict]:
-    """Tous les casiers, toutes caves confondues (les rack_id restent uniques)."""
-    return [r for c in _cellars(d) for r in c.get("racks", [])]
-
-
 def _rack_depth(rk: dict) -> int:
     """Rangées en profondeur : 1, ou 2 pour une clayette profonde (v7.6.0)."""
     try:
@@ -853,7 +846,7 @@ Retourne UNIQUEMENT un tableau JSON valide [], sans markdown ni backticks.
 Chaque objet doit avoir exactement ces champs (string, jamais null) :
   name, vintage, type, shape, appellation, region, country, producer,
   tasting_notes, food_pairing, drink_from, drink_until, vivino_rating, price,
-  grapes
+  grapes, alcohol
 Règles :
 - type : "red" | "white" | "rose" | "sparkling" | "dessert" uniquement
 - shape : forme de la bouteille, "bordeaux" | "bourgogne" | "champagne" | "flute" | "rose" | "loire" | "" (vide si incertain). Bordeaux=épaules marquées ; bourgogne=épaules tombantes ; champagne=épaisse à base large ; flute=fine et haute (Alsace) ; rose=type Provence ; loire=ligérienne
@@ -866,6 +859,9 @@ Règles :
 - price : prix moyen constaté en euros, UNIQUEMENT le nombre décimal (ex: 18.5). 0.0 si inconnu.
 - grapes : cépages de l'assemblage, séparés par des virgules (ex: "Merlot, Cabernet Sauvignon").
   Chaîne vide si inconnu. Nom du cépage seul, sans pourcentage.
+- alcohol : degré d'alcool en % vol, nombre décimal (ex: 13.5). Sur une PHOTO : uniquement
+  le degré imprimé et lisible sur l'étiquette. Recherche par NOM : uniquement si tu connais
+  avec certitude celui de CE millésime précis. Sinon 0. N'estime et n'invente JAMAIS ce chiffre.
 - tasting_notes : 1 phrase courte en français
 - food_pairing : 2 accords en français séparés par une virgule
 - Couvrir différents millésimes si possible
@@ -878,6 +874,73 @@ def _safe_float(value, default: float = 0.0) -> float:
         return float(str(value).replace(",", ".")) if value else default
     except (ValueError, TypeError):
         return default
+
+
+def _alcohol(value) -> float:
+    """Degré d'alcool en % vol, au dixième (« 13,5 % vol. » → 13.5). 0 = non renseigné."""
+    m = re.search(r"\d+(?:[.,]\d+)?", str(value if value is not None else ""))
+    deg = _safe_float(m.group(0)) if m else 0.0
+    return round(deg, 1) if 0 < deg <= 25 else 0.0
+
+
+# Champs d'un vin qu'un service peut modifier (update_wine et update_bottle)
+_WINE_FIELDS = (
+    "name", "vintage", "type", "appellation", "region", "producer",
+    "country", "price", "drink_from", "drink_until", "notes",
+    "tasting_notes", "food_pairing", "event", "vivino_rating",
+    "image_url", "vivino_url", "size", "favorite", "shape", "gifted_by",
+    "grapes",                          # v7.1.9 : cépages (liste séparée par virgules)
+    "provenance_type", "provenance",   # v7.5.0 : d'où vient la bouteille
+    "alcohol",                         # v8.0.0 : degré d'alcool (% vol)
+)
+
+
+def _update_wine_fields(d: dict, w: dict, values: dict) -> None:
+    """Reporte sur le vin les champs connus présents dans l'appel de service."""
+    for k in _WINE_FIELDS:
+        if k not in values:
+            continue
+        v = values[k]
+        if k == "region":
+            # v7.1.8 : graphie majoritaire de la cave (« Vallée de la Loire » /
+            # « Vallée De La Loire » ne font qu'une région)
+            v = _canonical_region(d, v)
+        elif k == "alcohol":
+            v = _alcohol(v)
+        w[k] = v
+
+
+def _snapshot_values(d: dict, *, force: bool = False) -> bool:
+    """Relève la valeur de chaque cave dans son historique (un point par jour).
+
+    Appelé à chaque modification enregistrée (v8.0.0) : le point du jour est mis à
+    jour, et rien n'est ajouté tant que la valeur et le nombre de bouteilles n'ont
+    pas bougé. force=True (bouton « Enregistrer la valeur ») écrit le point du jour
+    dans tous les cas. Retourne True si un historique a changé.
+    """
+    today = datetime.now().strftime("%Y-%m-%d")
+    changed = False
+    for cellar in _cellars(d):
+        rack_ids = {r.get("id") for r in cellar.get("racks", [])}
+        value, bottles = 0.0, 0
+        for w in d.get("wines", []):
+            n = sum(1 for sl in w.get("slots", []) if sl.get("rack_id") in rack_ids)
+            bottles += n
+            value += _safe_float(w.get("price")) * n
+        value = round(value, 2)
+        history = cellar.get("value_history") or []
+        last = max(history, key=lambda h: str(h.get("date", "")), default=None)
+        if not force:
+            if last is None and not bottles:
+                continue                       # cave encore vide : rien à relever
+            if last and last.get("value") == value and last.get("bottles") == bottles:
+                continue
+        history = [h for h in history if h.get("date") != today]
+        history.append({"date": today, "value": value, "bottles": bottles})
+        # Garder les 365 derniers points
+        cellar["value_history"] = sorted(history, key=lambda h: str(h.get("date", "")))[-365:]
+        changed = True
+    return changed
 
 
 def _json_salvage(txt: str):
@@ -1058,6 +1121,7 @@ def _parse_gemini_response(raw: str, source: str, finish: str = "") -> tuple[lis
             "structure_profile": str(w.get("structure_profile", "") or ""),
             "vivino_rating": round(_safe_float(w.get("vivino_rating")), 1),
             "price":         round(_safe_float(w.get("price")), 2),
+            "alcohol":       _alcohol(w.get("alcohol")),
             "image_url":     "",
             "vivino_url":    "",
         })
@@ -1374,19 +1438,6 @@ def _geo_candidates(w: dict) -> list[tuple[str, str]]:
     return out
 
 
-def _geo_resolve(lib: dict, w: dict) -> dict | None:
-    """Position d'un vin : le château s'il est connu, sinon l'appellation, sinon
-    la région, sinon le pays. `precision` dit lequel a servi — la carte s'en sert
-    pour distinguer une punaise pleine d'un halo diffus."""
-    for key, _label in _geo_candidates(w):
-        hit = (lib or {}).get(key)
-        if isinstance(hit, dict) and isinstance(hit.get("lat"), (int, float)) \
-                and isinstance(hit.get("lon"), (int, float)):
-            return {"lat": float(hit["lat"]), "lon": float(hit["lon"]),
-                    "precision": key.split("|", 1)[0], "key": key}
-    return None
-
-
 def _geo_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Distance orthodromique, pour le garde-fou anti-hallucination."""
     r = 6371.0
@@ -1629,6 +1680,7 @@ async def _gemini_analyze_photo(
     photo_prompt = (
         "Analyse cette étiquette de bouteille de vin. "
         "Identifie le vin et retourne UN objet JSON avec les informations du vin. "
+        "Relève le degré d'alcool (% vol) s'il est lisible sur l'étiquette, sinon 0. "
         "Si l'image n'est pas une étiquette de vin, retourne []."
     )
 
@@ -2162,6 +2214,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         or ""
     ).strip()
 
+    # v8.0.0 : premier relevé de la valeur dès le démarrage (écrit sur le disque avec
+    # la prochaine modification : démarrer ne doit pas réécrire le fichier)
+    _snapshot_values(data)
+
     hass.data[DOMAIN][entry.entry_id] = {
         "data":       data,
         "gemini_key": gemini_key,
@@ -2256,30 +2312,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         connection.send_result(msg["id"], {"ok": True})
 
     websocket_api.async_register_command(hass, ws_set_sensors)
-
-    # ── WebSocket : état courant des capteurs configurés ──────────────────────
-    @websocket_api.websocket_command({
-        vol.Required("type"): "millesime/sensor_states",
-        vol.Optional("cellar_id"): vol.Any(str, None),
-    })
-    @websocket_api.async_response
-    async def ws_sensor_states(hass: HomeAssistant, connection, msg: dict) -> None:
-        data = _get()
-        cellar = _cellar(data, msg.get("cellar_id"))
-        out = {}
-        for key, ent in (("temperature", cellar.get("temp_entity")), ("humidity", cellar.get("humid_entity"))):
-            if ent:
-                st = hass.states.get(ent)
-                if st:
-                    out[key] = {
-                        "entity_id": ent,
-                        "state": st.state,
-                        "unit": st.attributes.get("unit_of_measurement", ""),
-                        "name": st.attributes.get("friendly_name", ent),
-                    }
-        connection.send_result(msg["id"], out)
-
-    websocket_api.async_register_command(hass, ws_sensor_states)
 
     # ── WebSocket : historique d'une entité (recorder) ────────────────────────
     @websocket_api.websocket_command({
@@ -2601,6 +2633,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _persist(d: dict) -> None:
         hass.data[DOMAIN][entry.entry_id]["data"] = d
+        _snapshot_values(d)        # v8.0.0 : la valeur se relève toute seule
         # v7.6.2 — une photo arrive de la carte en base64 : elle devient un
         # fichier ici, quel que soit le service qui l'a posée (ajout, modif,
         # dégustation…). Écriture dans un thread, réécriture sur la boucle.
@@ -2792,6 +2825,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "tasting_notes":call.data.get("tasting_notes", ""),
             "food_pairing": call.data.get("food_pairing", ""),
             "vivino_rating":float(call.data.get("vivino_rating", 0)),
+            "alcohol":      _alcohol(call.data.get("alcohol")),
             "image_url":    call.data.get("image_url", ""),
             "vivino_url":   call.data.get("vivino_url", ""),
             "event":        call.data.get("event", ""),
@@ -2810,22 +2844,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def svc_update_wine(call: ServiceCall) -> None:
         """Met à jour les métadonnées d'un vin (s'applique à tous ses emplacements)."""
         d = _get()
-        updatable = [
-            "name", "vintage", "type", "appellation", "region", "producer",
-            "country", "price", "drink_from", "drink_until", "notes",
-            "tasting_notes", "food_pairing", "event", "vivino_rating",
-            "image_url", "vivino_url", "size", "favorite", "shape", "gifted_by",
-            "grapes",   # v7.1.9 : cépages (liste séparée par virgules)
-            "provenance_type", "provenance",   # v7.5.0 : d'où vient la bouteille
-        ]
         for w in d["wines"]:
             if w["id"] == call.data["wine_id"]:
-                for k in updatable:
-                    if k in call.data:
-                        # v7.1.8 : la région s'aligne sur la graphie majoritaire
-                        # de la cave (anti-doublons « Vallée de la Loire » /
-                        # « Vallée De La Loire »)
-                        w[k] = _canonical_region(d, call.data[k]) if k == "region" else call.data[k]
+                _update_wine_fields(d, w, call.data)
                 break
         await _persist(d)
 
@@ -2936,25 +2957,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         """Met à jour les métadonnées et/ou déplace une bouteille (bottle_id = wine_id)."""
         d = _get()
         bottle_id = call.data["bottle_id"]
-        updatable = [
-            "name", "vintage", "type", "appellation", "region", "producer",
-            "country", "price", "drink_from", "drink_until", "notes",
-            "tasting_notes", "food_pairing", "event", "vivino_rating",
-            "image_url", "vivino_url", "size", "favorite", "shape",
-        ]
         new_rack = call.data.get("rack_id", call.data.get("floor_id"))
         new_slot  = call.data.get("slot")
         for w in d["wines"]:
             if w["id"] == bottle_id:
-                for k in updatable:
-                    if k in call.data:
-                        w[k] = call.data[k]
+                _update_wine_fields(d, w, call.data)
                 if new_rack is not None and new_slot is not None:
                     new_slot_int = int(new_slot)
                     if _slot_taken(d, new_rack, new_slot_int, exclude_wine_id=bottle_id, exclude_slot_idx=0):
                         raise HomeAssistantError(f"L'emplacement n°{new_slot_int + 1} est déjà occupé dans ce casier.")
                     if w["slots"]:
-                        w["slots"][0] = {"rack_id": new_rack, "slot": new_slot_int}
+                        # Le format et le commentaire restent sur leur bouteille
+                        w["slots"][0] = {**w["slots"][0], "rack_id": new_rack, "slot": new_slot_int}
                 break
         await _persist(d)
 
@@ -3015,23 +3029,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def svc_value_snapshot(call: ServiceCall) -> None:
         """Enregistre la valeur actuelle de CHAQUE cave dans son historique."""
         d = _get()
-        wines = d.get("wines", [])
-        today = datetime.now().strftime("%Y-%m-%d")
-        for cellar in _cellars(d):
-            rack_ids = {r["id"] for r in cellar.get("racks", [])}
-            value = bottles = 0
-            for w in wines:
-                n = sum(1 for s in w.get("slots", []) if s.get("rack_id") in rack_ids)
-                bottles += n
-                value   += float(w.get("price", 0)) * n
-            history = [h for h in cellar.get("value_history", []) if h.get("date") != today]
-            history.append({
-                "date":     today,
-                "value":    round(value, 2),
-                "bottles":  bottles,
-            })
-            # Garder les 365 derniers points
-            cellar["value_history"] = sorted(history, key=lambda x: x["date"])[-365:]
+        _snapshot_values(d, force=True)
         await _persist(d)
 
     async def svc_drink_bottle(call: ServiceCall) -> None:
@@ -3096,6 +3094,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "tasting_notes": src.get("tasting_notes", ""),
             "food_pairing":  src.get("food_pairing", ""),
             "vivino_rating": src.get("vivino_rating", 0),
+            "alcohol":       src.get("alcohol", 0),
             "image_url":     src.get("image_url", ""),
             "added_date":    src.get("added_date", ""),
             "drunk_date":    drunk_on,
@@ -3311,6 +3310,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "tasting_notes": "",
                 "food_pairing": "",
                 "vivino_rating": _vt_num(r.get("rating")),
+                # Degré : le nom de la colonne varie selon les exports, 0 si absente
+                "alcohol":      _alcohol(next((v for k, v in r.items() if v and k and re.search(
+                    r"alcohol|alcool|degre|abv", k.lower())), 0)),
                 "image_url":    "",
                 "vivino_url":   "",
                 "event":        "",
