@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "8.0.0";
+const MILLESIME_CARD_VERSION = "8.0.1";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -1650,7 +1650,7 @@ const BOTTLE_MINI = (color, w = null, type = "red", flipped = false, size = null
   return `<svg class="dot-svg-b" viewBox="0 0 10 26" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMax meet" style="${w ? `width:${w}px;height:${Math.round(w * 2.6)}px` : 'width:100%;height:auto'};display:block;${tf}">
   <defs><clipPath id="${cid}"><path d="${glass}"/></clipPath></defs>
   <!-- Ombre au sol -->
-  <ellipse cx="5" cy="25.3" rx="${f(bw * 0.92)}" ry="0.65" fill="black" opacity="0.38"/>
+  <ellipse class="bm-ground" cx="5" cy="25.3" rx="${f(bw * 0.92)}" ry="0.65" fill="black" opacity="0.38"/>
   <!-- Corps en verre -->
   ${tint ? `
   <path d="${glass}" fill="${tint}" opacity="0.40"/>
@@ -5960,15 +5960,6 @@ class MillesimeCard extends HTMLElement {
     document.body.appendChild(panel);
     this._bottlePanel = panel;
 
-    // Positionner près de la bouteille, en restant dans l'écran
-    const r = anchorEl.getBoundingClientRect();
-    const pw = panel.offsetWidth, ph = panel.offsetHeight;
-    let left = r.left + r.width / 2 - pw / 2;
-    let top = r.top - ph - 8;
-    left = Math.max(8, Math.min(left, window.innerWidth - pw - 8));
-    if (top < 8) top = r.bottom + 8;   // bascule en dessous si pas de place au-dessus
-    panel.style.left = left + "px";
-    panel.style.top = top + "px";
     requestAnimationFrame(() => panel.classList.add("show"));
 
     // Mode épinglé (tactile) : l'aperçu reste, devient cliquable → ouvre la fiche,
@@ -5991,6 +5982,47 @@ class MillesimeCard extends HTMLElement {
       };
       document.addEventListener("pointerdown", this._panelDismiss, true);
     }
+
+    // Placement : une fois le contenu complet, puis de nouveau quand la photo arrive
+    // (sa hauteur n'est connue qu'à ce moment-là)
+    const anchor = anchorEl.getBoundingClientRect();
+    this._placePanel(panel, anchor);
+    const img = panel.querySelector(".bp-photo img");
+    if (img && !img.complete) {
+      img.addEventListener("load", () => this._placePanel(panel, anchor), { once: true });
+      img.addEventListener("error", () => { img.parentElement.remove(); this._placePanel(panel, anchor); }, { once: true });
+    }
+  }
+
+  // Pose l'aperçu à côté de la bouteille sans la cacher : au-dessus, sinon en dessous,
+  // sinon sur le côté. S'il manque un peu de place, la photo se réduit.
+  _placePanel(panel, r) {
+    if (!panel.isConnected) return;
+    const GAP = 8, W = window.innerWidth, H = window.innerHeight;
+    const above = r.top - 2 * GAP, below = H - r.bottom - 2 * GAP;
+    const sideL = r.left - 2 * GAP, sideR = W - r.right - 2 * GAP;
+    const pic = panel.querySelector(".bp-photo img, .bp-label");
+    const box = pic?.closest(".bp-photo, .bp-label");
+    if (box) { box.style.display = ""; pic.style.maxHeight = ""; }
+    const pw = panel.offsetWidth, full = panel.offsetHeight;
+    const beside = Math.max(sideL, sideR) >= pw;
+    const lack = full - Math.max(above, below);
+    if (lack > 0 && !beside && box) {
+      const h = pic.offsetHeight - lack;
+      if (h >= 56 && pic.tagName === "IMG") pic.style.maxHeight = h + "px";
+      else box.style.display = "none";
+    }
+    const ph = panel.offsetHeight;
+    const mid = (v, max) => Math.max(GAP, Math.min(v, max - GAP));
+    let left = mid(r.left + r.width / 2 - pw / 2, W - pw), top;
+    if (ph <= above) top = r.top - ph - GAP;
+    else if (ph <= below) top = r.bottom + GAP;
+    else if (beside) {
+      left = sideL >= pw ? r.left - pw - GAP : r.right + GAP;
+      top = mid(r.top + r.height / 2 - ph / 2, H - ph);
+    } else top = above >= below ? GAP : Math.max(GAP, H - ph - GAP);
+    panel.style.left = left + "px";
+    panel.style.top = top + "px";
   }
 
   _hideBottlePanel() {
@@ -10049,7 +10081,7 @@ class MillesimeCard extends HTMLElement {
           m.dispose();
         });
       });
-      t.bulkDisposables?.forEach((d) => d?.dispose?.());
+      t.trash().forEach((d) => d.dispose());
       t.renderer.dispose();
       // Libérer IMMÉDIATEMENT le contexte WebGL. Sans ça, dispose() seul laisse le
       // contexte vivant jusqu'au GC : les remontages (rotation/reconnexion) les
@@ -10111,10 +10143,10 @@ class MillesimeCard extends HTMLElement {
     // lorsque l'accélération GPU est désactivée ou saturée par une grande cave)
     let renderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true, powerPreference: "high-performance" });
     } catch (e1) {
       try {
-        renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+        renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, stencil: true });
       } catch (e2) {
         fallbackTo2D("WebGL indisponible sur ce navigateur — passage en vue 2D.");
         return;
@@ -10648,11 +10680,51 @@ class MillesimeCard extends HTMLElement {
       _ghostsShown = on;
       for (const o of _upperGhosts) o.visible = on;
     };
-    const goldMat  = new THREE.MeshBasicMaterial({ color: 0xC9A84C });
-    const bulkRingGeo = new THREE.RingGeometry(0.40, 0.51, 32);
-    const bulkRingMat = new THREE.MeshBasicMaterial({
-      color: 0xF0C850, side: THREE.DoubleSide, depthTest: false,
-    });
+
+    // ── Contour de sélection (v8.0.1) ──
+    // Toute la silhouette de la bouteille est entourée d'un trait doré d'épaisseur
+    // constante à l'écran : net pour une sélection multiple ou une recherche, avec un
+    // halo pour un vin localisé. Dessiné par-dessus la scène, il reste entier même
+    // derrière une voisine ; un masque (pochoir) propre à chaque bouteille protège
+    // l'intérieur, sinon l'or se verrait à travers le verre clair.
+    const SEL_GOLD = 0xFFB419;
+    const pxToClip = { value: new THREE.Vector2() };     // 1 px CSS en coordonnées écran, réglé par layout()
+    const outlineTrash = [];                             // à libérer au démontage
+    const keepForTrash = (o) => { outlineTrash.push(o); return o; };
+    const flat = { depthTest: false, depthWrite: false, transparent: true, stencilWrite: true };
+    const maskMat = keepForTrash(new THREE.MeshBasicMaterial({ ...flat, colorWrite: false,
+      stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp }));
+    const strokeMat = (width, opacity) => {
+      const m = keepForTrash(new THREE.MeshBasicMaterial({ ...flat, color: SEL_GOLD, toneMapped: false, opacity,
+        side: THREE.DoubleSide, stencilFunc: THREE.NotEqualStencilFunc }));
+      m.onBeforeCompile = (sh) => {
+        sh.uniforms.pxToClip = pxToClip;
+        sh.uniforms.strokePx = { value: width };
+        sh.vertexShader = "uniform vec2 pxToClip; uniform float strokePx;\n" + sh.vertexShader.replace("#include <project_vertex>",
+          `#include <project_vertex>
+           gl_Position.xy += normalize((normalMatrix * normal).xy + 1e-6) * pxToClip * strokePx * gl_Position.w;`);
+      };
+      return m;
+    };
+    const sharpLine = strokeMat(2.4, 1), glowLine = strokeMat(1.9, 1);
+    const glowMats  = [9, 8, 7, 6, 5, 4, 3].map((w) => strokeMat(w, 0.05 + 0.012 * (9 - w)));
+    const hullOf = (set) => set.hull ||= keepForTrash(mmMergeGeos(THREE,
+      [set.body, set.cap, set.cork, set.corkTop, set.plaque, ...(set.muselet || [])].filter(Boolean).map((g) => g.clone())));
+    let lastRef = 0;
+    const addOutline = (grp, glow) => {
+      const hull = hullOf(grp.userData.set), ref = (lastRef = lastRef % 255 + 1), kit = new THREE.Group();
+      const add = (mat, order) => {
+        const m = new THREE.Mesh(hull, mat);
+        m.renderOrder = order;
+        m.onBeforeRender = () => { mat.stencilRef = ref; };   // matériaux partagés, masque propre à la bouteille
+        kit.add(m);
+      };
+      add(maskMat, 20);
+      if (glow) glowMats.forEach((m) => add(m, 21));
+      add(glow ? glowLine : sharpLine, 22);
+      grp.add(kit);
+      return kit;
+    };
 
     // ── Construction des casiers, étagère par étagère (fidèle à la grille 2D) ──
     // Un "rack" de données = un casier indépendant : largeur propre (colonnes ×
@@ -10977,14 +11049,11 @@ class MillesimeCard extends HTMLElement {
             // Pour la dépose optimiste exacte : coordonnées du slot + paramètres
             // de placement de CETTE bouteille (forme/format)
             base: { x, shelfY, stag, fi, i, parity },
-            rest: set.rest, tip: set.tip, half: set.half, scR: sc.r, scL,
+            set, rest: set.rest, tip: set.tip, half: set.half, scR: sc.r, scL,
           };
 
           if (wine.id === this._selected || this._searchHits?.has(wine.id)) {
-            const halo = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.60, 40), goldMat);
-            halo.rotateX(-Math.PI / 2);
-            halo.position.y = 0.015;
-            g.add(halo);
+            addOutline(g, wine.id === this._selected);
           }
           body.userData = g.userData;
           cap.userData = g.userData;
@@ -11125,7 +11194,7 @@ class MillesimeCard extends HTMLElement {
     contactGeo.dispose();
 
     // Marqueur de dépôt (drag & drop)
-    const dropRing = new THREE.Mesh(new THREE.RingGeometry(0.50, 0.62, 40), goldMat.clone());
+    const dropRing = new THREE.Mesh(new THREE.RingGeometry(0.50, 0.62, 40), new THREE.MeshBasicMaterial({ color: 0xC9A84C }));
     dropRing.rotateX(-Math.PI / 2);
     dropRing.visible = false;
     scene.add(dropRing);
@@ -11350,6 +11419,7 @@ class MillesimeCard extends HTMLElement {
       stage.style.height = h + "px";
       this._lastH3D = h;
       renderer.setSize(w, h);
+      pxToClip.value.set(2 / w, 2 / h);
       draw();
       placeOverlays(w, h);
       if (shelfAnim) { shelfAnim.relayout(); draw(); }
@@ -11514,17 +11584,22 @@ class MillesimeCard extends HTMLElement {
         const p0 = T0.clone().project(tmp);
         const dir = new THREE.Vector3(4.2, 15.5, 25).normalize();
         tmp.position.copy(T0).addScaledVector(dir, 30); tmp.lookAt(T0);
-        const hw = (c0.r - c0.l) / 2, hh = (c0.t - c0.b) / 2;
-        let cx = -p0.x * hw, cy = -p0.y * hh;
-        // La clayette sortie doit tenir dans le cadre : on décale la vue juste ce qu'il
-        // faut si un coin dépasse sur le côté, ou l'avant sous le bord (petite cave)
-        tmp.left = cx - hw; tmp.right = cx + hw; tmp.top = cy + hh; tmp.bottom = cy - hh; tmp.zoom = 1;
-        tmp.updateProjectionMatrix(); tmp.updateMatrixWorld();
         const { shelfY, dz, halfW } = sg.userData, LIM = 0.975;
+        let hw = (c0.r - c0.l) / 2, hh = (c0.t - c0.b) / 2, cx, cy, x0, x1;
         const at = (x, y, z) => new THREE.Vector3(x, y, z).project(tmp);
-        const xs = [-halfW, halfW].flatMap((x) => [st.slide - dz / 2, st.slide + dz / 2].map((z) => at(x, shelfY, z).x));
-        const x0 = Math.min(...xs), x1 = Math.max(...xs);
-        if (x1 - x0 < 2 * LIM) cx += (x0 < -LIM ? x0 + LIM : x1 > LIM ? x1 - LIM : 0) * hw;
+        const frame = () => {
+          cx = -p0.x * hw; cy = -p0.y * hh;
+          tmp.left = cx - hw; tmp.right = cx + hw; tmp.top = cy + hh; tmp.bottom = cy - hh; tmp.zoom = 1;
+          tmp.updateProjectionMatrix(); tmp.updateMatrixWorld();
+          const xs = [-halfW, halfW].flatMap((x) => [st.slide - dz / 2, st.slide + dz / 2].map((z) => at(x, shelfY, z).x));
+          x0 = Math.min(...xs); x1 = Math.max(...xs);
+        };
+        frame();
+        // La clayette sortie doit tenir dans le cadre : léger recul si elle est plus large
+        // que la carte, puis on décale la vue juste ce qu'il faut sur le côté ou vers le bas
+        const k = (x1 - x0) / (2 * LIM);
+        if (k > 1) { hw *= k; hh *= k; frame(); }
+        cx += (x0 < -LIM ? x0 + LIM : x1 > LIM ? x1 - LIM : 0) * hw;
         const yf = at(0, shelfY - 0.35, st.slide + dz / 2).y;
         if (yf < -0.88) cy += (yf + 0.88) * hh;
         return { pos: tmp.position.clone(), q: tmp.quaternion.clone(),
@@ -11608,6 +11683,18 @@ class MillesimeCard extends HTMLElement {
         await pullBack();
         const pl = plan(g); st.pulled = pl;
         await extract(pl);
+      };
+
+      // Contour à l'écran d'une bouteille, là où elle se trouve
+      const anchorOf = (g) => {
+        const b = new THREE.Box3().setFromObject(g), c = renderer.domElement.getBoundingClientRect();
+        const xs = [], ys = [];
+        for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+          const v = new THREE.Vector3(x, y, z).project(cam);
+          xs.push(c.left + (v.x + 1) / 2 * c.width); ys.push(c.top + (1 - v.y) / 2 * c.height);
+        }
+        const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+        return { getBoundingClientRect: () => ({ left, right, top, bottom, width: right - left, height: bottom - top }) };
       };
 
       // ── Tiroir ──
@@ -11718,10 +11805,10 @@ class MillesimeCard extends HTMLElement {
         if (u && u.shelfKey && !u.wineId && !u.empty) { await run(() => st.open === u.shelfKey ? close() : open(u.shelfKey)); return true; }
         if (u && u.wineId) {
           const wine = wines.find((w) => w.id === u.wineId); if (!wine) return true;
-          const g = hit.object.parent, anchor = anchorFromEvent(e);
+          const g = hit.object.parent;
           if (u.shelfKey) await run(async () => { await open(u.shelfKey); await pull(g); });
           else if (st.solo !== g) await run(() => soloOpen(g));
-          if (this._lastPT === "touch") this._showBottlePanel(wine, anchor, true);
+          if (this._lastPT === "touch") this._showBottlePanel(wine, anchorOf(g), true);
           else this._openModal("detail", { wine });
           return true;
         }
@@ -12022,13 +12109,7 @@ class MillesimeCard extends HTMLElement {
         const grp = o.parent;
         const want = !!(this._bulkMode && this._bulkSel?.has(this._bulkKey(u.rackId, u.slot)));
         if (want && !grp._bulkHalo) {
-          const h = new THREE.Mesh(bulkRingGeo, bulkRingMat);
-          const parity = u.base?.parity || 0;
-          const zFront = parity === 1 ? -(u.half || 1.5) * 0.85 : (u.tip || 1.5) * 0.50;
-          h.position.set(0, u.rest || 0.42, zFront);
-          h.renderOrder = 20;
-          grp.add(h);
-          grp._bulkHalo = h;
+          grp._bulkHalo = addOutline(grp, false);
         } else if (!want && grp._bulkHalo) {
           grp.remove(grp._bulkHalo);
           grp._bulkHalo = null;
@@ -12039,7 +12120,7 @@ class MillesimeCard extends HTMLElement {
 
     this._three = { shelfAnim, renderer, scene, cam, ro, canvas3d, onCtxLost, onCtxRestored, onOrient, onPick, onDown, onMove, onUp, onCancel, syncBulk,
       // Hors scène au démontage : à libérer explicitement
-      bulkDisposables: [bulkRingGeo, bulkRingMat, metalEnv, caveEnv, ...Object.values(mats), ...Object.values(capMats),
+      trash: () => [...outlineTrash, metalEnv, caveEnv, ...Object.values(mats), ...Object.values(capMats),
         ...Object.values(fadedMats), ...Object.values(wineInMats)] };
     shelfAnim?.resume();
     if (this._bulkMode && this._bulkSel?.size) syncBulk();
@@ -12462,7 +12543,7 @@ const CARD_CSS = `<style>
 .header { display:block; padding:4px 14px 12px; }
 .h2-top { display:flex; align-items:center; gap:10px; height:44px; }
 .h2-name { flex:0 1 auto; display:flex; align-items:center; gap:7px; min-width:0; }
-.h2-name .header-glass { flex:0 0 auto; width:16px; animation:none; display:block; }
+.h2-name .header-glass { flex:0 0 auto; width:16px; line-height:0; animation:none; display:block; }
 .h2-name .header-name { font-size:1.12em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .h2-name .cellar-select { flex:0 1 auto; min-width:0; text-overflow:ellipsis; }
 .h2-envs { flex:0 0 auto; display:flex; gap:2px; margin-left:auto; }
@@ -12543,8 +12624,8 @@ const CARD_CSS = `<style>
 .xr-cross { stroke:var(--wood-top,#8A6A42); stroke-width:1.4; fill:none; stroke-linecap:round; }
 .xr-slot { cursor:pointer; }
 .xr-slot--filled:hover circle:first-child { stroke:#F4E6D6; stroke-width:1; }
-.xr-slot--sel circle:first-child { stroke:#F0C850; stroke-width:1.2; }
-.xr-slot--bulk circle:first-child { stroke:#F0C850; stroke-width:1.4; }
+.xr-slot--sel circle:first-child { stroke:#FFB419; stroke-width:1.4; filter:drop-shadow(0 0 1.5px #FFB419); }
+.xr-slot--bulk circle:first-child { stroke:#FFB419; stroke-width:1.4; }
 .dot-cell--back:hover { opacity:1; }
 /* Le .dot occupe toute la cellule (cible tactile pleine largeur) ; le SVG à
    l'intérieur est plafonné et centré. Plus de hauteur fixe : elle suit la
@@ -12568,18 +12649,19 @@ const CARD_CSS = `<style>
 .dot--empty:hover { opacity:0.55; transform:scale(1.08); }
 .dot--filled { filter:drop-shadow(0 2px 4px var(--dot-glow,rgba(192,57,43,0.35))); }
 .dot--filled:hover { transform:scale(1.12) translateY(-2px); filter:drop-shadow(0 4px 8px var(--dot-glow,rgba(192,57,43,0.6))); }
-.dot--selected { filter:drop-shadow(0 0 5px var(--gold)) drop-shadow(0 2px 5px var(--dot-glow,rgba(192,57,43,0.4))); transform:scale(1.1); }
-.dot--bulk {
-  position:relative; z-index:4; transform:scale(1.08);
-  filter:drop-shadow(0 0 5px #F0C850) drop-shadow(0 2px 6px rgba(240,200,80,0.48));
+/* v8.0.1 : la bouteille (ou la pastille) sélectionnée est entourée d'un trait doré ;
+   avec un halo quand elle est localisée */
+.dot--selected, .dot--bulk, .dot--filled.dot--selected:hover, .dot--filled.dot--bulk:hover { filter:none; }
+.dot--selected, .dot--bulk { position:relative; z-index:4; }
+.dot-cell:has(.dot--selected), .dot-cell:has(.dot--bulk) { overflow:visible; }   /* le trait dépasse un peu de la cellule */
+.dot--selected svg, .dot--bulk svg {
+  --o:#FFB419; overflow:visible;
+  filter:drop-shadow(1px 0 0 var(--o)) drop-shadow(-1px 0 0 var(--o)) drop-shadow(0 1px 0 var(--o)) drop-shadow(0 -1px 0 var(--o));
 }
-.dot--bulk::after {
-  content:"✓"; position:absolute; top:1px; right:2px;
-  width:15px; height:15px; border-radius:50%;
-  background:#F0C850; color:#1A1308; border:1.5px solid #1A1308;
-  font-size:10px; font-weight:900; line-height:13px; text-align:center;
-  pointer-events:none; box-shadow:0 1px 4px rgba(0,0,0,0.65);
+.dot--selected svg {
+  filter:drop-shadow(1px 0 0 var(--o)) drop-shadow(-1px 0 0 var(--o)) drop-shadow(0 1px 0 var(--o)) drop-shadow(0 -1px 0 var(--o)) drop-shadow(0 0 5px var(--o));
 }
+.dot--selected .bm-ground, .dot--bulk .bm-ground { display:none; }   /* l'ombre au sol ne fait pas partie du contour */
 .card--bulk .dot--empty { pointer-events:none; opacity:0.16; }
 .card--bulk .dot--filled { cursor:pointer; }
 .card--bulk .view3d-stage canvas { cursor:pointer; }
@@ -12599,10 +12681,6 @@ const CARD_CSS = `<style>
 .rp-fill { height:100%; width:0; background:linear-gradient(90deg,#2BA5C7,#1E88C7); border-radius:4px; transition:width 0.3s ease; }
 .dot--alt { transform:rotate(180deg); }
 .dot--alt:hover { transform:rotate(180deg) scale(1.12) translateY(2px); }
-.dot--alt.dot--selected { transform:rotate(180deg) scale(1.1); }
-.dot--alt.dot--bulk { transform:rotate(180deg) scale(1.08); }
-.dot--alt.dot--bulk:hover { transform:rotate(180deg) scale(1.12) translateY(2px); }
-.dot--alt.dot--bulk::after { top:auto; bottom:1px; right:auto; left:2px; transform:rotate(180deg); }
 /* Bandeau flottant sélection multiple */
 .bulk-bar {
   position:sticky; bottom:8px; z-index:25; margin:8px 12px 10px;

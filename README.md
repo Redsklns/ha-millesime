@@ -156,6 +156,13 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [8.0.1] — 2026-12
+Une sélection qui se voit, et deux retouches repérées sur iPhone le soir de la sortie.
+
+- ✨ **La bouteille sélectionnée est entourée en entier** — un trait doré suit toute sa silhouette, du culot au bouchon, au lieu d'un anneau sur le devant : net pour une sélection multiple ou une recherche, lumineux pour un vin localisé. Même principe en vue bouteilles et en vue pastilles, où la coche qui cachait le goulot disparaît
+- 🐛 **L'aperçu ne cache plus la bouteille** — quand un vin a une photo, sa fiche rapide s'agrandissait une fois la photo chargée et recouvrait la bouteille qui venait de sortir. Elle se place maintenant à côté de la bouteille, et la photo se réduit s'il manque de la place
+- 🐛 **La clayette ouverte tient en entier dans l'écran** — sur téléphone, avec l'édition des casiers verrouillée, son bord gauche était coupé
+
 ### [8.0.0] — 2026-12
 La version de Noël : une cave qui s'ouvre sous vos doigts.
 
