@@ -162,6 +162,8 @@ Une sélection qui se voit, et deux retouches repérées sur iPhone le soir de l
 - ✨ **La bouteille sélectionnée est entourée en entier** — un trait doré suit toute sa silhouette, du culot au bouchon, au lieu d'un anneau sur le devant : net pour une sélection multiple ou une recherche, lumineux pour un vin localisé. Même principe en vue bouteilles et en vue pastilles, où la coche qui cachait le goulot disparaît
 - 🐛 **L'aperçu ne cache plus la bouteille** — quand un vin a une photo, sa fiche rapide s'agrandissait une fois la photo chargée et recouvrait la bouteille qui venait de sortir. Elle se place maintenant à côté de la bouteille, et la photo se réduit s'il manque de la place
 - 🐛 **La clayette ouverte tient en entier dans l'écran** — sur téléphone, avec l'édition des casiers verrouillée, son bord gauche était coupé
+- 🐛 **Petites caves à la bonne taille** (merci Usernet) — en vue 3D, une cave de service de trois bouteilles par clayette remplissait toute la largeur de la carte, avec des bouteilles énormes. Ses clayettes gardent maintenant une taille normale et sont centrées ; à partir de six bouteilles de large, rien ne change
+- ✨ **Casiers verrouillés, bouton « Ajouter » direct** (merci mrgrlscz) — quand l'édition des casiers est verrouillée, « Un casier » disparaît du menu et « Ajouter » ouvre tout de suite l'ajout d'un vin. Une cave encore sans casier garde le choix, et Options → Casiers permet toujours d'en ajouter un
 
 ### [8.0.0] — 2026-12
 La version de Noël : une cave qui s'ouvre sous vos doigts.

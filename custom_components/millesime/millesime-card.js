@@ -7300,6 +7300,7 @@ class MillesimeCard extends HTMLElement {
     const occ = EVENT_TYPES.find((e) => e.v && e.v === this._occasionFilter);
     const lit = this._selected || this._searchHits || occ;
     const ico = (d) => `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">${d}</svg>`;
+    const plus = ico('<path d="M12 5v14M5 12h14"/>');
     const first = onMap
       ? `<button class="h2-act" data-act="map">${ico('<path d="M14.5 5l-7 7 7 7"/>')}Ma cave</button>`
       : lit
@@ -7337,13 +7338,17 @@ class MillesimeCard extends HTMLElement {
         <div class="h2-row h2-acts">
           ${first}
           <button class="h2-act h2-act--wine" data-act="sommelier" title="${occ ? `Occasion affichée : ${esc(occ.l)}` : "Que boire, quoi acheter"}">${hdrIconSVG(this._hdrIcon)}Sommelier</button>
-          <div class="add-wrap">
-            <button class="h2-act" data-menu="add" aria-haspopup="true" title="Ajouter un vin ou un casier">${ico('<path d="M12 5v14M5 12h14"/>')}Ajouter</button>
+          ${this._racksLocked() && data.cellar?.racks?.length
+            // Casiers verrouillés : il ne reste qu'un choix, le bouton y va tout droit.
+            // Une cave sans casier garde le menu, sinon on ne pourrait rien y ranger.
+            ? `<button class="h2-act" data-act="add-bottle" title="Ajouter un vin">${plus}Ajouter</button>`
+            : `<div class="add-wrap">
+            <button class="h2-act" data-menu="add" aria-haspopup="true" title="Ajouter un vin ou un casier">${plus}Ajouter</button>
             <div class="add-menu" data-menu-of="add" hidden>
               ${item("add-bottle", "🍷", "Un vin")}
               ${item("add-rack", "🗄️", "Un casier")}
             </div>
-          </div>
+          </div>`}
         </div>
       </div>
       <div id="refresh-progress-zone"></div>`;
@@ -11204,6 +11209,10 @@ class MillesimeCard extends HTMLElement {
     const c3 = bbox.getCenter(new THREE.Vector3());
     const s3 = bbox.getSize(new THREE.Vector3());
     const MARGIN_X = 1.03;
+    // Petite cave : on cadre au moins la largeur d'un casier de 6 bouteilles. Sans ce
+    // plancher, trois bouteilles occupaient toute la carte et paraissaient énormes à
+    // côté d'une grande cave. Les clayettes gardent leur taille et sont centrées.
+    const fitX = Math.max(s3.x, 6 * SPACING + 1.1);
     const PAD_TOP = 0.45, PAD_BOT = 0.95;     // marges monde (bas = place du badge)
 
     // v7.1.8 — HAUTEUR VISIBLE RÉELLE, calculée dans le repère de la CAMÉRA.
@@ -11385,7 +11394,7 @@ class MillesimeCard extends HTMLElement {
       curW = w;
       const effW = Math.min(w, MAX_W);
       const usable = Math.max(120, effW - RAIL_PX);
-      let pxPerUnit = usable / (s3.x * MARGIN_X);
+      let pxPerUnit = usable / (fitX * MARGIN_X);
       let h = Math.max(150, Math.round((viewH + PAD_TOP + PAD_BOT) * pxPerUnit));
 
       // 1) On réduit d'abord la finesse du rendu (jusqu'à 1) : la scène reste
@@ -11402,7 +11411,7 @@ class MillesimeCard extends HTMLElement {
         h = Math.max(150, Math.round(h * k));
       }
       renderer.setPixelRatio(dpr);
-      const hW = (s3.x * MARGIN_X) / 2;
+      const hW = (fitX * MARGIN_X) / 2;
       const extra = RAIL_PX / pxPerUnit;       // unités monde à droite (hors clayettes)
       // Marge de centrage quand la carte dépasse MAX_W (sinon 0)
       const margin = Math.max(0, (w - effW) / (2 * pxPerUnit));
