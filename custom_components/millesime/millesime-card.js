@@ -19,13 +19,21 @@ const DOMAIN = "millesime";
 // Clé des préférences rangées dans le compte Home Assistant (v7.6.1).
 const MM_USER_PREFS_KEY = "millesime";
 
+// v8.0.1 — couleurs reprises du rendu 3D : la robe du vin plutôt que des teintes
+// vives. `color` : traits, repères et textes ; `dot` : pastilles, plus profondes et
+// choisies pour rester distinctes deux à deux, y compris pour un daltonien.
 const WINE_TYPES = {
-  red:       { color: "#C0392B", glow: "rgba(192,57,43,0.6)",   label: "Rouge",        emoji: "🔴" },
-  white:     { color: "#D4AC0D", glow: "rgba(212,172,13,0.5)",  label: "Blanc",        emoji: "🟡" },
-  rose:      { color: "#E8607A", glow: "rgba(232,96,122,0.5)",  label: "Rosé",         emoji: "🌸" },
-  sparkling: { color: "#2E5C3B", glow: "rgba(46,92,59,0.55)",   label: "Effervescent", emoji: "✨" },
-  dessert:   { color: "#C47820", glow: "rgba(196,120,32,0.5)",  label: "Liquoreux",    emoji: "🍯" },
+  red:       { color: "#B23A48", dot: "#7E1B2C", glow: "rgba(178,58,72,0.5)",    label: "Rouge",        emoji: "🔴" },
+  white:     { color: "#D9C36C", dot: "#DDC96E", glow: "rgba(217,195,108,0.45)", label: "Blanc",        emoji: "🟡" },
+  rose:      { color: "#E3A08F", dot: "#E9B4A5", glow: "rgba(227,160,143,0.45)", label: "Rosé",         emoji: "🌸" },
+  sparkling: { color: "#5F8C74", dot: "#56816B", glow: "rgba(95,140,116,0.5)",   label: "Effervescent", emoji: "✨" },
+  dessert:   { color: "#CC8630", dot: "#C47A22", glow: "rgba(204,134,48,0.45)",  label: "Liquoreux",    emoji: "🍯" },
 };
+// Texte à la couleur d'un vin : rapproché de la couleur de texte du thème, pour
+// qu'un blanc reste lisible sur fond clair et un rouge sur fond sombre
+const inkOf = (t) => `color-mix(in srgb, ${t.color} 68%, var(--mm-text, var(--cream, #EDE0CC)))`;
+// Étiquettes des bouteilles 3D : teintes propres, indépendantes de l'interface
+const LABEL_INK = { red: "#C0392B", white: "#D4AC0D", rose: "#E8607A", sparkling: "#2E5C3B", dessert: "#C47820" };
 
 const EVENT_TYPES = [
   { v: "",              l: "— Non défini —",   emoji: "" },
@@ -586,7 +594,7 @@ function mmMergeGeos(THREE, geos) {
 }
 
 // Nuancier du treemap et de la carte : du bordeaux profond au grenat clair.
-const MAP_RAMP = ["#7B1D2E", "#8A2430", "#962A31", "#A02F31", "#A83331", "#AE3630"];
+const MAP_RAMP = ["#7B1D2E", "#852234", "#8F273A", "#992D40", "#A23346", "#AC394C"];
 
 // v7.6.3 — formes courantes d'un pays qui ne sont ni son nom français, ni son
 // nom anglais, ni son code ISO à deux lettres (déjà reconnus d'office). Clés
@@ -606,7 +614,7 @@ const MM_COUNTRY_ALIAS = {
 
 // Couleurs des couches de la bouteille « Répartition de la cave » : distinctes
 // d'une couche à l'autre (le dégradé de rouges de la carte se confondait).
-const MM_SHARE_COLS = ["#A02F31", "#C8833A", "#D9B45A", "#6E8B5B", "#5A7FA0",
+const MM_SHARE_COLS = ["#96293B", "#C8833A", "#D9B45A", "#6E8B5B", "#5A7FA0",
                        "#8A6BA8", "#B0605A", "#4F8F8A"];
 const MM_SHARE_OTHER = "#7A6A5E";
 
@@ -1575,7 +1583,7 @@ const GLASS_VOILE = { sparkling: 0.62 };
 // pour l'effervescent (l'or vif virait au vert pomme), miel pour le liquoreux
 // Rouge : robe sombre type photo de référence (presque noire, relevée par les
 // reflets) — la capsule, elle, reste rouge vif pour identifier le type
-const WINE_IN = { red: "#A81226", white: "#F2E2A2", rose: "#E2795F", sparkling: "#D9C883", dessert: "#C9881C" };
+const WINE_IN = { red: "#7E1426", white: "#EBDFA6", rose: "#E08C74", sparkling: "#7FA04E", dessert: "#C9881C" };
 // Opacité de la robe — UNIQUE pour 2D et 3D. Référence photo : le rouge est quasi
 // opaque, le rosé un peu plus transparent, le blanc encore plus (l'effervescent
 // suit le blanc, le liquoreux le rosé)
@@ -1616,7 +1624,7 @@ const RACK_WOODS = [
   { name: "grisé",    top: "#B9AE9F", side: "#8E8475", dark: "#5F574B", lt: true  },
   { name: "wengé",    top: "#6B5138", side: "#4A3623", dark: "#2A1E12", lt: false },
 ];
-const RACK_ACCENTS = ["#C9A84C", "#B03A48", "#4A7FA5", "#5B8C5A", "#C97B4A", "#7B5EA7"];
+const RACK_ACCENTS = ["#C9A84C", "#9E4A52", "#6F8794", "#7F8F6A", "#B47A52", "#86728F"];
 // "iron" = cave en fer forgé : étagères en métal sombre, montants ronds à boules,
 // lisses avant — l'essence de bois du casier est alors ignorée
 const RACK_FRAMES  = ["posts", "iron", "cross", "box", "legs"];
@@ -1730,8 +1738,8 @@ const BOTTLE_GHOST = (w = null) => `<svg class="dot-svg-b" viewBox="0 0 10 26" x
 </svg>`;
 
 const GLASS_SVG = `<svg viewBox="0 0 40 56" xmlns="http://www.w3.org/2000/svg">
-  <path d="M8 2 Q8 20 20 30 Q32 20 32 2 Z" fill="#C0392B" opacity="0.92"/>
-  <path d="M11 6 Q11 19 20 28" fill="none" stroke="#E74C3C" stroke-width="1" opacity="0.35"/>
+  <path d="M8 2 Q8 20 20 30 Q32 20 32 2 Z" fill="#B23A48" opacity="0.92"/>
+  <path d="M11 6 Q11 19 20 28" fill="none" stroke="#D98A8F" stroke-width="1" opacity="0.35"/>
   <path d="M14 22 Q17 27 20 29 Q23 27 26 22" fill="#922B21" opacity="0.5"/>
   <rect x="18.5" y="30" width="3" height="17" rx="1.5" fill="#7B241C"/>
   <ellipse cx="20" cy="48" rx="8" ry="2.2" fill="#6E2118"/>
@@ -2012,6 +2020,7 @@ class MillesimeCard extends HTMLElement {
     set('--accent',         cfg.accent_color);
     set('--accent-h',       cfg.accent_hover_color);
     set('--header-accent',  cfg.header_accent_color || cfg.accent_color);
+    set('--num',            cfg.accent_color);
     set('--wood-dk',        cfg.wood_dark);
     set('--wood-md',        cfg.wood_mid);
     set('--wood-lt',        cfg.wood_light);
@@ -2283,13 +2292,13 @@ class MillesimeCard extends HTMLElement {
           background:#241a1a; color:#f0e6d2; border:1px solid #4a3535; border-radius:14px;
           padding:12px 14px; box-shadow:0 8px 30px rgba(0,0,0,0.55);
           font-family:system-ui,-apple-system,sans-serif; font-size:13px; animation:mm-aiprog-fade 0.15s ease; }
-        .mm-aiprog .mm-spinner { width:14px; height:14px; border:2px solid #4a3535; border-top-color:#C0392B;
+        .mm-aiprog .mm-spinner { width:14px; height:14px; border:2px solid #4a3535; border-top-color:#A8323F;
           border-radius:50%; display:inline-block; animation:mm-aiprog-spin 0.8s linear infinite; flex-shrink:0; }
         .mm-aiprog * { box-sizing:border-box; }
         .mm-aiprog-title { font-weight:700; margin-bottom:7px; display:flex; align-items:center; gap:7px; }
         .mm-aiprog-step { color:#c9b8a8; font-size:0.88em; min-height:1.2em; }
         .mm-aiprog-track { height:7px; background:#3a2b2b; border-radius:4px; overflow:hidden; margin:8px 0 7px; }
-        .mm-aiprog-fill { height:100%; width:5%; background:linear-gradient(90deg,#7B1D2E,#C0392B); border-radius:4px; transition:width 0.5s ease; }
+        .mm-aiprog-fill { height:100%; width:5%; background:linear-gradient(90deg,#7B1D2E,#A8323F); border-radius:4px; transition:width 0.5s ease; }
         .mm-aiprog-tokens { font-size:0.78em; color:#9c8a7a; font-variant-numeric:tabular-nums; }
         .mm-aiprog.mm-aiprog--done .mm-aiprog-fill { background:linear-gradient(90deg,#2E5C3B,#3f7a50); }
         .mm-aiprog.mm-aiprog--err  .mm-aiprog-fill { background:#8a2b2b; }
@@ -2599,6 +2608,7 @@ class MillesimeCard extends HTMLElement {
     ['primary-background-color','secondary-background-color','card-background-color',
      'primary-text-color','secondary-text-color','divider-color','primary-color','secondary-color','accent-color']
       .forEach(p => { if (themeVars[p]) overlay.style.setProperty(`--${p}`, themeVars[p]); });
+    if (this._config?.accent_color) overlay.style.setProperty('--mm-wine', this._config.accent_color);
     overlay.style.setProperty('--font-serif', this._fontSerif || "'Playfair Display', serif");
     overlay.style.setProperty('--font-sans',  this._fontSans  || "'Inter', sans-serif");
     overlay.style.setProperty('--fs-base',    this._fsModalCss || ((this._fsBase || 14) + 'px'));
@@ -4267,7 +4277,7 @@ class MillesimeCard extends HTMLElement {
       const [x, y] = pt(i, LR);
       const anchor = Math.abs(x - C) < 4 ? "middle" : (x > C ? "start" : "end");
       return `<text x="${x.toFixed(1)}" y="${(y + 1.3).toFixed(1)}" font-size="3.8" text-anchor="${anchor}"
-                fill="${v ? "var(--mm-text)" : "var(--mm-muted)"}" opacity="${v ? 0.95 : 0.4}">${f}${v ? ` <tspan font-weight="bold" fill="${t.color}">${v}</tspan>` : ""}</text>`;
+                fill="${v ? "var(--mm-text)" : "var(--mm-muted)"}" opacity="${v ? 0.95 : 0.4}">${f}${v ? ` <tspan font-weight="bold" fill="${inkOf(t)}">${v}</tspan>` : ""}</text>`;
     }).join("");
     return `
       <svg class="aroma-svg" viewBox="-10 -5 120 110" role="img" aria-label="Profil aromatique (radar)">
@@ -4349,7 +4359,7 @@ class MillesimeCard extends HTMLElement {
       <div class="mm-header" style="background:linear-gradient(135deg,${t.color}18,transparent)">
         <button class="mm-close" data-close style="order:-1;font-size:1.54em">←</button>
         <span class="mm-title">${esc(b.name)}</span>
-        <span style="color:${t.color};font-size:0.77em;font-weight:700;text-transform:uppercase;letter-spacing:1.5px">${t.label}</span>
+        <span style="color:${inkOf(t)};font-size:0.77em;font-weight:700;text-transform:uppercase;letter-spacing:1.5px">${t.label}</span>
       </div>
       <div class="mm-body">
         ${b.image_url
@@ -4359,7 +4369,7 @@ class MillesimeCard extends HTMLElement {
           <div class="mm-detail-name">${b.favorite ? "⭐ " : ""}${esc(b.name)}</div>
           <div class="mm-detail-sub">${[b.producer, b.appellation].filter(Boolean).map(esc).join(" · ")}</div>
           ${vr > 0 ? `
-            <div style="color:${t.color};font-size:1.54em;margin-top:10px;letter-spacing:2px">${stars}</div>
+            <div style="color:${inkOf(t)};font-size:1.54em;margin-top:10px;letter-spacing:2px">${stars}</div>
             <div style="color:var(--mm-muted,#555);font-size:0.85em;margin-top:2px">${vr.toFixed(1)} / 5</div>` : ""}
           ${b.vivino_url ? `<a href="${safeUrl(b.vivino_url)}" target="_blank" class="mm-vivino-link">Voir sur Vivino →</a>` : ""}
         </div>
@@ -5202,7 +5212,7 @@ class MillesimeCard extends HTMLElement {
             <div class="journal-meta">
               ${isPending && r === 0
                 ? `<span class="journal-badge journal-badge--pending">⏳ À noter</span>`
-                : `<span class="journal-stars" style="color:${t.color}">${stars}</span>`}
+                : `<span class="journal-stars" style="color:${inkOf(t)}">${stars}</span>`}
               <span class="journal-date">📅 ${esc(e.drunk_date || "?")}</span>
               ${e.price ? `<span class="journal-price">${esc(String(e.price))}€</span>` : ""}
             </div>
@@ -5648,7 +5658,7 @@ class MillesimeCard extends HTMLElement {
             <div class="vlist-color-head" style="--c:${t.color}">
               <span class="vlist-swatch" style="background:${t.color}"></span>
               <span class="vlist-color-name">${esc(t.label)}</span>
-              <span class="vlist-count" style="color:${t.color}">${tCount}</span>
+              <span class="vlist-count" style="color:${inkOf(t)}">${tCount}</span>
             </div>
             ${regionNames.map((rg) => {
               const items = regions[rg].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
@@ -5938,7 +5948,7 @@ class MillesimeCard extends HTMLElement {
         : `<div class="bp-label">${this._wineLabelHTML(wine)}</div>`}
       <div class="bp-head" style="border-color:${t.color}">
         <span class="bp-name">${wine.favorite ? "⭐ " : ""}${esc(wine.name || "Sans nom")}${wine.vintage ? ` <i>${esc(wine.vintage)}</i>` : ""}</span>
-        <span class="bp-type" style="color:${t.color}">${t.emoji} ${t.label}</span>
+        <span class="bp-type" style="color:${inkOf(t)}">${t.emoji} ${t.label}</span>
       </div>
       ${row("Producteur", wine.producer)}
       ${row("Appellation", wine.appellation)}
@@ -6607,7 +6617,7 @@ class MillesimeCard extends HTMLElement {
     const cGrid  = tv['divider-color']            || '#222';
     const cMuted = tv['secondary-text-color']     || '#777';
     const cText  = tv['primary-text-color']       || '#EDE0CC';
-    const cAccent= tv['primary-color']            || '#C0392B';
+    const cAccent= this._config?.accent_color || '#B23A48';
     const sans   = this._fontSans || 'Inter,sans-serif';
 
     if (!points || points.length < 2) {
@@ -6984,7 +6994,7 @@ class MillesimeCard extends HTMLElement {
     const cGrid   = tv['divider-color']              || '#222';
     const cMuted  = tv['secondary-text-color']       || '#555';
     const cText   = tv['primary-text-color']         || '#EDE0CC';
-    const cAccent = tv['primary-color']              || '#C0392B';
+    const cAccent = this._config?.accent_color || '#B23A48';
 
     if (!history || history.length === 0) {
       wrap.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:${cMuted};font-size:0.92em;font-family:${this._fontSans||'Inter,sans-serif'}">Aucun relevé</div>`;
@@ -9829,7 +9839,7 @@ class MillesimeCard extends HTMLElement {
       byType[wine.type] = (byType[wine.type] || 0) + 1;
     });
     const counters = Object.entries(byType)
-      .map(([t, n]) => `<span class="type-count" style="color:${WINE_TYPES[t]?.color || "#C0392B"}">${n}x</span>`)
+      .map(([t, n]) => `<span class="type-count" style="color:${inkOf(WINE_TYPES[t] || WINE_TYPES.red)}">${n}x</span>`)
       .join("");
 
     const _dot = (i, extraStyle = "", extraCls = "") => {
@@ -9855,7 +9865,7 @@ class MillesimeCard extends HTMLElement {
       // devant — c'est ce qui permet aux deux de se nicher l'une dans l'autre.
       const rank2d = depth > 1 ? (shelf2d % depth) : 0;
       const alt = ((isAltL ? baseAlt : 0) ^ orient2d ^ rank2d) === 1;
-      const dotStyle = wine ? `--dot-glow:${wt.glow};opacity:${filtered ? 0.15 : 1}` : "";
+      const dotStyle = wine ? `opacity:${filtered ? 0.15 : 1}` : "";
       const isCircle = this._view === "dot";
 
       let labelEls = "";
@@ -9865,7 +9875,7 @@ class MillesimeCard extends HTMLElement {
         const short = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
         const nbsp = s => s.replace(/ /g, "\u00A0");
         // transparent pour les cases vides, coloré pour les vins
-        const col = wine ? `color:${wt.color}` : `color:transparent`;
+        const col = wine ? `color:${inkOf(wt)}` : `color:transparent`;
         const lbl = t => `<span class="dot-lbl" style="${col};display:flex;justify-content:center;align-items:center;width:100%">${t}</span>`;
         const ph = "\u00A0"; // placeholder invisible qui conserve la hauteur de ligne
         if      (lm === "vintage")      labelEls = lbl(yr || ph);
@@ -9881,7 +9891,7 @@ class MillesimeCard extends HTMLElement {
       // width:100% : la cible tactile reste toute la cellule.)
       const bottleContent = wine
         ? (isCircle
-            ? `<svg class="dot-svg-c" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block"><circle cx="5" cy="5" r="5" fill="${wt.color}"/><circle cx="5" cy="5" r="5" fill="white" opacity="0.12"/><ellipse cx="3.5" cy="3.5" rx="1.5" ry="1" fill="white" opacity="0.2"/></svg>`
+            ? `<svg class="dot-svg-c" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block"><circle cx="5" cy="5" r="5" fill="${wt.dot}"/><circle cx="5" cy="5" r="5" fill="white" opacity="0.12"/><ellipse cx="3.5" cy="3.5" rx="1.5" ry="1" fill="white" opacity="0.2"/></svg>`
             : BOTTLE_MINI(wt.color, null, wine.type, alt, entry.size || wine.size, shapeKindOf(wine)))
         : (isCircle
             ? `<svg class="dot-svg-c" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block"><circle cx="5" cy="5" r="4.5" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="0.8" stroke-dasharray="1.8 1.2"/></svg>`
@@ -9945,7 +9955,7 @@ class MillesimeCard extends HTMLElement {
               data-slot="${i}" data-rack-id="${esc(rack.id)}" data-wine-id="${esc(wine?.id || "")}"
               data-slot-idx="${entry?.slotIdx ?? -1}" opacity="${hidden ? 0.15 : 1}">
             <circle cx="${pt.x.toFixed(2)}" cy="${pt.y.toFixed(2)}" r="${pt.r.toFixed(2)}"
-              fill="${wine ? wt.color : "none"}"
+              fill="${wine ? wt.dot : "none"}"
               stroke="${wine ? "rgba(255,255,255,0.35)" : "rgba(255,255,255,0.22)"}"
               stroke-width="${wine ? 0.5 : 0.4}"${wine ? "" : ` stroke-dasharray="1.6 1.1"`}/>
             ${wine ? `<circle cx="${(pt.x - pt.r * 0.3).toFixed(2)}" cy="${(pt.y - pt.r * 0.3).toFixed(2)}" r="${(pt.r * 0.3).toFixed(2)}" fill="#fff" opacity="0.18"/>` : ""}
@@ -10586,7 +10596,7 @@ class MillesimeCard extends HTMLElement {
     const labelMatFor = (tp, name) => {
       const key = tp + "|" + ((name || "").trim() || "Millésime");
       if (labelMatCache.has(key)) return labelMatCache.get(key);
-      const tex = new THREE.CanvasTexture(mkLabelTex(WINE_TYPES[tp].color, name));
+      const tex = new THREE.CanvasTexture(mkLabelTex(LABEL_INK[tp], name));
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 4;
       tex.center.set(0.5, 0.5);
@@ -12474,9 +12484,14 @@ const CARD_CSS = `<style>
   /* Le responsive est piloté par la largeur de la CARTE (container query), pas du
      viewport : une carte dans une colonne étroite se compacte même sur grand écran. */
   container-type: inline-size; container-name: mm;
-  --red:#C0392B; --red-h:#E74C3C; --gold:#C9A84C;
-  --accent: var(--primary-color, #C0392B);
-  --accent-h: var(--secondary-color, #E74C3C);
+  /* v8.0.1 — accents pris sur la cave : bordeaux des capsules, chêne des clayettes,
+     laiton des numéros. Ils ne suivent plus --primary-color, dont le bleu jurait avec
+     le rendu 3D ; fonds et textes restent ceux du thème. Pour retrouver la couleur du
+     thème : accent_color: var(--primary-color) dans la configuration de la carte. */
+  --red:#7B1D2E; --red-h:#9A2A3E; --gold:#C9A84C;
+  --accent:#7B1D2E;
+  --accent-h:#9A2A3E;
+  --brass-ink: color-mix(in srgb, #B8923A 72%, var(--primary-text-color, #EDE0CC));
   --bg-0: var(--primary-background-color, #080808);
   --bg-1: var(--card-background-color, #111);
   --bg-2: var(--secondary-background-color, #181818);
@@ -12498,7 +12513,7 @@ const CARD_CSS = `<style>
   --wood-md: color-mix(in srgb, #3D2510 65%, var(--card-background-color, #000) 35%);
   --wood-lt: color-mix(in srgb, #6B3A15 65%, var(--card-background-color, #000) 35%);
   /* ── Surcharges configurables via YAML ── */
-  --header-accent: var(--accent);
+  --header-accent:#C08A50;
 }
 * { box-sizing:border-box; margin:0; padding:0; }
 
@@ -12517,7 +12532,7 @@ const CARD_CSS = `<style>
 @keyframes pulse-anim { 0%,100%{opacity:0.3} 50%{opacity:0.8} }
 
 .header {
-  background:linear-gradient(160deg,color-mix(in srgb,var(--card-background-color,#111) 75%,var(--header-accent,#C0392B) 25%) 0%,var(--card-background-color,#111) 100%);
+  background:linear-gradient(160deg,color-mix(in srgb,var(--card-background-color,#111) 75%,var(--header-accent,#C08A50) 25%) 0%,var(--card-background-color,#111) 100%);
   border-bottom:1px solid var(--border); position:relative;
 }
 .header::after {
@@ -12526,7 +12541,6 @@ const CARD_CSS = `<style>
 }
 .header-glass {
   width:clamp(28px,3.7cqi,34px);
-  filter:drop-shadow(0 0 8px rgba(192,57,43,0.7));
   animation:float-anim 3s ease-in-out infinite;
 }
 @keyframes float-anim { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-3px)} }
@@ -12568,15 +12582,15 @@ const CARD_CSS = `<style>
 .h2-stat b { height:1.2em; font-family:var(--font-serif); font-size:1.2em; line-height:1.2em; white-space:nowrap; }
 .h2-stat--ico b { font-family:inherit; }
 .h2-stat span { font-size:0.76em; line-height:1; opacity:0.76; }
-.h2-stat.on { color:#F0C850; box-shadow:inset 0 0 0 1px #C9A84C; }
+.h2-stat.on { color:var(--brass-ink); box-shadow:inset 0 0 0 1px #C9A84C; }
 .h2-dot { position:absolute; top:3px; right:3px; min-width:17px; height:17px; padding:0 4px; box-sizing:border-box; border-radius:9px; background:#C9A84C; color:#1a1008; font-style:normal; font-size:0.72em; font-weight:700; line-height:17px; text-align:center; }
 .h2-act { height:44px; display:flex; align-items:center; justify-content:center; gap:7px; padding:0 6px; border:1px solid var(--border); background:var(--bg-2); font-size:0.96em; font-weight:600; white-space:nowrap; transition:background 0.15s; }
 .h2-act svg { flex:0 0 auto; }
 .h2-act--wine { background:#7B1D2E; border-color:#7B1D2E; color:#fff; }
-.h2-act--lit { background:rgba(201,168,76,0.22); border-color:#C9A84C; color:#F0C850; }
+.h2-act--lit { background:rgba(201,168,76,0.22); border-color:#C9A84C; color:var(--brass-ink); }
 .h2-menu { top:46px; right:4px; min-width:218px; }
 .h2-mi { display:flex; align-items:center; gap:11px; width:100%; min-height:44px; padding:0 12px; border:0; border-radius:8px; background:none; color:var(--cream); font:inherit; font-size:0.98em; text-align:left; cursor:pointer; }
-.h2-mi b { margin-left:auto; font-size:0.8em; font-weight:600; color:#F0C850; }
+.h2-mi b { margin-left:auto; font-size:0.8em; font-weight:600; color:var(--brass-ink); }
 .h2-act:hover, .h2-stat:hover { filter:brightness(1.15); }
 .h2-dots:hover, .h2-mi:hover { background:var(--bg-3); }
 .header button:focus-visible { outline:2px solid #C9A84C; outline-offset:1px; }
@@ -12596,10 +12610,9 @@ const CARD_CSS = `<style>
 .seg3-btn:hover { background:var(--bg-3); color:var(--cream); }
 .seg3-btn.active { background:var(--accent); color:#fff; font-weight:600; }
 .seg3-lbl { font-size:clamp(0.82em,1.5cqi,1.0em); }
-.header-glass.active { filter:drop-shadow(0 0 11px rgba(192,57,43,1)); transform:scale(1.08); }
 
 .mm-empty-hint { text-align:center; color:var(--muted); padding:24px 0; font-size:0.85em; }
-.mm-hint { font-size:0.66em; font-style:italic; color:#c8c8c8; margin-top:9px; line-height:1.4; }
+.mm-hint { font-size:0.66em; font-style:italic; color:color-mix(in srgb, var(--primary-text-color, #EDE0CC) 78%, var(--card-background-color, #111)); margin-top:9px; line-height:1.4; }
 .env-value { font-size:clamp(0.92em,1.7cqi,1.1em); font-weight:700; color:var(--cream); font-family:var(--font-serif); line-height:1; white-space:nowrap; }
 
 .cellar { padding:12px 14px; display:flex; flex-direction:column; gap:2px; }
@@ -12656,8 +12669,8 @@ const CARD_CSS = `<style>
 .dot--c-alt .dot-svg-c { max-width:clamp(20px, 6.4cqi, 42px); }                /* piqûre devant */
 .dot--empty { opacity:0.3; }
 .dot--empty:hover { opacity:0.55; transform:scale(1.08); }
-.dot--filled { filter:drop-shadow(0 2px 4px var(--dot-glow,rgba(192,57,43,0.35))); }
-.dot--filled:hover { transform:scale(1.12) translateY(-2px); filter:drop-shadow(0 4px 8px var(--dot-glow,rgba(192,57,43,0.6))); }
+.dot--filled { filter:drop-shadow(0 2px 3px rgba(0,0,0,0.45)); }
+.dot--filled:hover { transform:scale(1.12) translateY(-2px); filter:drop-shadow(0 4px 7px rgba(0,0,0,0.55)); }
 /* v8.0.1 : la bouteille (ou la pastille) sélectionnée est entourée d'un trait doré ;
    avec un halo quand elle est localisée */
 .dot--selected, .dot--bulk, .dot--filled.dot--selected:hover, .dot--filled.dot--bulk:hover { filter:none; }
@@ -12698,7 +12711,7 @@ const CARD_CSS = `<style>
   box-shadow:0 8px 24px rgba(0,0,0,0.55); backdrop-filter:blur(6px);
   display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
 }
-.bulk-info { font-size:0.88em; color:var(--cream); }
+.bulk-info { font-size:0.88em; color:var(--on-glass); }
 .bulk-info b { color:#F0C850; font-family:var(--font-serif); font-size:1.12em; }
 .bulk-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-left:auto; }
 .bulk-btn {
@@ -12744,7 +12757,7 @@ const CARD_CSS = `<style>
 .t3-badge--tap { pointer-events:auto; cursor:pointer; }
 .t3-badge, .t3-rail { transition:opacity 0.2s; }
 .t3-badge.t3-off, .t3-rail.t3-off { opacity:0; pointer-events:none; }
-.t3-badge b { color:var(--accent); font-family:var(--font-serif); font-size:1.2em; }
+.t3-badge b { color:var(--num, #D8B25C); font-family:var(--font-serif); font-size:1.2em; }
 .t3-badge span { color:var(--on-glass-dim); font-size:0.9em; }
 .t3-rail {
   position:absolute; right:6px; display:flex; flex-direction:column; gap:10px;
@@ -12838,16 +12851,16 @@ const CARD_CSS = `<style>
 .mp-grat    { fill:none; stroke:rgba(190,170,140,0.10); stroke-width:0.6; }
 .mp-rest    { fill:#1B2026; stroke:#121820; stroke-width:0.5; }
 .mp-visited { fill:rgba(192,138,80,0.55); stroke:#E0B080; stroke-width:0.6; cursor:pointer; }
-.mp-owned   { stroke:#E8604F; stroke-width:0.7; cursor:pointer; }
+.mp-owned   { stroke:#D9707A; stroke-width:0.7; cursor:pointer; }
 .mp-visited:hover, .mp-owned:hover { stroke:#F4E6D6; stroke-width:1.4; }
 .mp-near    { fill:#1B2026; stroke:#121820; stroke-width:0.6; }
 .mp-focus   { fill:#2A2320; stroke:#C08A50; stroke-width:1.1; }
 .mp-halo    { fill:rgba(224,176,128,0.18); stroke:rgba(224,176,128,0.45); stroke-width:0.8; }
-.mp-dot     { fill:#C0392B; stroke:#F4E6D6; stroke-width:1.2; cursor:pointer; }
+.mp-dot     { fill:#A8323F; stroke:#F4E6D6; stroke-width:1.2; cursor:pointer; }
 .mp-pin--approx .mp-dot { fill:rgba(192,138,80,0.9); }
 .mp-dotn    { fill:#FFF; font-size:9px; font-weight:700; text-anchor:middle;
   pointer-events:none; paint-order:stroke; stroke:rgba(0,0,0,0.45); stroke-width:2.5px; }
-.mp-pin:hover .mp-dot { fill:#E74C3C; }
+.mp-pin:hover .mp-dot { fill:#C04A5A; }
 /* Étiquette d'appellation : contour tracé AVANT le remplissage (paint-order),
    sinon le texte devient illisible dès qu'il passe sur une punaise ou un fleuve. */
 .mp-lab { fill:#F4E6D6; font-size:11px; font-weight:600; paint-order:stroke;
@@ -12857,13 +12870,13 @@ const CARD_CSS = `<style>
 .map-legend { position:absolute; left:10px; bottom:9px; display:flex; align-items:center;
   gap:14px; flex-wrap:wrap; padding:5px 10px; border-radius:9px;
   background:rgba(10,9,8,0.82); border:1px solid var(--border);
-  font-size:clamp(0.66em,1.25cqi,0.8em); color:var(--muted); }
+  font-size:clamp(0.66em,1.25cqi,0.8em); color:#B9AB9A; }
 .ml-item { display:flex; align-items:center; gap:6px; }
 .ml-hint { color:#E0B080; }
 .ml-sw { width:10px; height:10px; border-radius:2px; flex:none; }
-.ml-sw--owned   { background:rgba(192,57,43,0.85); border:1px solid #E8604F; }
+.ml-sw--owned   { background:#A23346; border:1px solid #D9707A; }
 .ml-sw--visited { background:rgba(192,138,80,0.6); border:1px solid #E0B080; }
-.ml-sw--pin     { border-radius:50%; background:#C0392B; border:1px solid #F4E6D6; }
+.ml-sw--pin     { border-radius:50%; background:#A8323F; border:1px solid #F4E6D6; }
 .ml-sw--halo    { border-radius:50%; background:rgba(224,176,128,0.25); border:1px solid rgba(224,176,128,0.6); }
 
 .map-kpi { display:flex; flex-direction:column; gap:1px; }
@@ -12877,7 +12890,7 @@ const CARD_CSS = `<style>
 .tm-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
 .pp-grid { position:relative; display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
 .pp-dot { position:relative; aspect-ratio:1.9; border-radius:5px; border:0; padding:0; cursor:pointer;
-  background:#C0392B; display:flex; align-items:center; justify-content:center; }
+  background:#A8323F; display:flex; align-items:center; justify-content:center; }
 .pp-dot--empty { background:#2A2320; border:1px solid rgba(224,176,128,0.55); }
 .pp-ini { font-size:clamp(0.62em,1.2cqi,0.76em); font-weight:700; letter-spacing:0.06em; color:#F4E6D6; }
 .pp-ini--flag { font-size:clamp(1em,2cqi,1.25em); letter-spacing:0; line-height:1; }
@@ -12924,7 +12937,7 @@ const CARD_CSS = `<style>
 .msb-p { color:var(--muted); text-align:right; font-size:0.9em; }
 .map-tasted { display:flex; flex-direction:column; gap:7px; margin-top:4px; }
 .ml-vin { color:var(--muted); font-weight:500; }
-.ml-stars { color:#E0B080; letter-spacing:1px; font-size:0.85em; }
+.ml-stars { color:var(--brass-ink); letter-spacing:1px; font-size:0.85em; }
 .map-crumb { display:flex; align-items:center; gap:9px; padding:9px 12px;
   border-bottom:1px solid var(--border); background:var(--bg-2); }
 .map-back { width:28px; height:28px; flex:none; border-radius:8px; border:1px solid var(--border);
@@ -12934,9 +12947,9 @@ const CARD_CSS = `<style>
   font-size:clamp(0.78em,1.5cqi,0.94em); font-weight:600; color:var(--cream); }
 .mc-path i { font-style:normal; color:var(--muted); }
 
-.map-note code { font-size:0.92em; color:#F0C850; }
+.map-note code { font-size:0.92em; color:var(--brass-ink); }
 .map-note { padding:8px 10px; border-radius:9px; background:rgba(224,176,128,0.1);
-  border:1px solid rgba(224,176,128,0.3); color:#E0B080; line-height:1.45;
+  border:1px solid rgba(224,176,128,0.3); color:var(--brass-ink); line-height:1.45;
   font-size:clamp(0.68em,1.3cqi,0.8em); }
 .map-list { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:3px; }
 .ml-row { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:8px;
@@ -12945,7 +12958,7 @@ const CARD_CSS = `<style>
 .ml-row:hover { border-color:#C08A50; }
 .ml-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ml-meta { color:var(--muted); font-size:0.9em; }
-.ml-q { min-width:22px; text-align:right; font-weight:700; color:#E0B080; }
+.ml-q { min-width:22px; text-align:right; font-weight:700; color:var(--brass-ink); }
 /* Le style commun des boutons (.mm-btn) vit dans MODAL_CSS, qui n'est
    injecté que dans les fenêtres : posé dans la carte, ce bouton restait un
    bouton système blanc. Style complet ici (v7.6.3). */
@@ -12967,7 +12980,7 @@ const CARD_CSS = `<style>
   padding:8px 10px; border-radius:9px; border:1px solid var(--border); background:var(--bg-2);
   color:var(--cream); text-align:left; cursor:pointer; font-size:clamp(0.74em,1.4cqi,0.9em); }
 .me-row:hover { border-color:#C08A50; }
-.me-y { font-weight:700; color:#E0B080; }
+.me-y { font-weight:700; color:var(--brass-ink); }
 .me-wn, .me-ap { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .me-ap { color:var(--muted); }
 .me-q { font-weight:700; }
@@ -12979,16 +12992,16 @@ const CARD_CSS = `<style>
 .ms-wait { padding:22px; text-align:center; color:var(--muted); }
 .ms-body { display:flex; flex-direction:column; gap:10px; }
 .ms-spec { padding:9px 11px; border-radius:9px; background:rgba(201,168,76,0.12);
-  border:1px solid rgba(201,168,76,0.35); color:#F0C850; line-height:1.5;
+  border:1px solid rgba(201,168,76,0.35); color:var(--brass-ink); line-height:1.5;
   font-size:clamp(0.76em,1.45cqi,0.9em); }
 .ms-lab { display:block; font-size:0.78em; letter-spacing:0.1em; text-transform:uppercase;
   color:var(--muted); margin-bottom:3px; }
 .ms-pick { padding:10px 12px; border-radius:10px; background:var(--bg-2);
   border:1px solid var(--border); display:flex; flex-direction:column; gap:3px; }
 .ms-pn { font-size:clamp(0.86em,1.65cqi,1.02em); font-weight:700; color:var(--cream); }
-.ms-pn i { font-style:normal; color:#E0B080; }
+.ms-pn i { font-style:normal; color:var(--brass-ink); }
 .ms-pw { font-size:clamp(0.74em,1.4cqi,0.88em); line-height:1.5; color:var(--muted); }
-.ms-pp { font-size:clamp(0.72em,1.35cqi,0.85em); color:#E0B080; }
+.ms-pp { font-size:clamp(0.72em,1.35cqi,0.85em); color:var(--brass-ink); }
 .ms-note { font-size:clamp(0.72em,1.35cqi,0.85em); color:var(--muted); line-height:1.5; }
 
 @container mm (max-width: 760px) {
@@ -13038,8 +13051,10 @@ const MODAL_CSS = `
   --mm-muted: var(--secondary-text-color, #555);
   --mm-border: var(--divider-color, #222);
   --mm-accent: var(--header-accent, #7B1D2E);
-  --mm-red: var(--primary-color, #C0392B);
-  --mm-red-h: var(--secondary-color, #E74C3C);
+  --mm-wine:#7B1D2E;
+  --mm-red: color-mix(in srgb, #B23A48 78%, var(--primary-text-color, #EDE0CC));
+  --brass-ink: color-mix(in srgb, #B8923A 72%, var(--primary-text-color, #EDE0CC));
+  --mm-red-h:#9A2A3E;
 }
 .mm-box {
   background:var(--mm-bg1); border:1px solid var(--mm-border); border-top:none;
@@ -13089,7 +13104,7 @@ const MODAL_CSS = `
 .rk-head:first-child { margin-top:0; }
 .rk-name { font-family:var(--font-serif,Georgia,serif); font-size:0.98em; font-weight:bold;
   letter-spacing:0.5px; color:var(--mm-text); }
-.rk-stat { font-size:0.78em; color:var(--mm-accent,#7B1D2E); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.rk-stat { font-size:0.78em; color:var(--mm-red); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .rk-empty { font-size:0.8em; color:var(--mm-muted); font-style:italic; padding:6px 0 6px 16px; }
 .rk-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:7px; vertical-align:middle; box-shadow:0 0 4px rgba(0,0,0,0.4); }
 .rk-slot { font-size:0.76em; color:var(--mm-muted); font-variant-numeric:tabular-nums; }
@@ -13220,7 +13235,7 @@ button.gs-item { cursor:pointer; }
 .apo-top-rank { color:var(--mm-muted); font-weight:700; }
 .apo-top-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .apo-top-name i { color:var(--mm-muted); font-style:normal; }
-.apo-top-until { color:var(--mm-accent); font-weight:600; white-space:nowrap; font-size:0.88em; }
+.apo-top-until { color:var(--mm-red); font-weight:600; white-space:nowrap; font-size:0.88em; }
 .apo-hint, .acc-hint { font-size:0.82em; color:var(--mm-muted); margin-bottom:12px; line-height:1.4; }
 /* Grand écran uniquement (le mobile garde ses tailles d'origine, non testées) :
    textes explicatifs des popups un peu plus lisibles, largeurs non figées. */
@@ -13295,7 +13310,7 @@ button.gs-item { cursor:pointer; }
 .opt-gap { padding-top:10px; border-top:1px dashed #5a2a33; }
 .opt-gap--hidden { display:none; }
 .opt-gap-head { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px; font-size:0.84em; color:var(--mm-text); }
-.opt-gap-head b { color:#C0392B; font-variant-numeric:tabular-nums; }
+.opt-gap-head b { color:var(--mm-red); font-variant-numeric:tabular-nums; }
 .opt-gap input[type="range"] { width:100%; accent-color:#7B1D2E; }
 .opt-anim-head { margin-top:14px; }
 .opt-gap-hint { display:block; margin-top:5px; font-size:0.68em; color:var(--mm-muted); }
@@ -13402,7 +13417,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 }
 .ico-choice:hover { border-color:#7B1D2E; }
 .ico-choice.sel { border-color:#7B1D2E; background:rgba(123,29,46,0.16); }
-.ico-choice .ico-check { position:absolute; top:4px; right:7px; color:#C0392B; font-size:0.72em; visibility:hidden; }
+.ico-choice .ico-check { position:absolute; top:4px; right:7px; color:var(--mm-red); font-size:0.72em; visibility:hidden; }
 .ico-choice.sel .ico-check { visibility:visible; }
 .ico-lbl { font-size:0.68em; color:var(--mm-muted); }
 /* ── Glossaires ℹ️ (v7.1.0) ── */
@@ -13452,7 +13467,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-tokbar-label { font-size:0.78em; color:var(--mm-text); margin-bottom:5px; text-align:left; }
 .mm-tokbar-track { position:relative; height:14px; background:var(--mm-bg0); border:1px solid var(--mm-border); border-radius:7px; overflow:hidden; }
 .mm-tokbar-fill { height:100%; background:linear-gradient(90deg,#2E5C3B,#3f7a50); border-radius:7px; transition:width 0.4s ease; }
-.mm-tokbar-fill--warn { background:linear-gradient(90deg,#7B1D2E,#C0392B); }
+.mm-tokbar-fill--warn { background:linear-gradient(90deg,#7B1D2E,#A8323F); }
 .mm-tokbar-pct { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:0.68em; font-weight:700; color:#fff; text-shadow:0 1px 2px rgba(0,0,0,0.7); }
 .mm-tokbar-hint { font-size:0.64em; color:var(--mm-muted); margin-top:4px; line-height:1.35; text-align:left; }
 .aroma-box { border:1px solid var(--mm-border); border-radius:10px; background:var(--mm-bg2); margin:10px 0; overflow:hidden; }
@@ -13520,7 +13535,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 }
 .mm-rk-pos {
   width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center;
-  font-size:0.74em; font-weight:700; color:var(--mm-accent); border:1px solid var(--mm-accent);
+  font-size:0.74em; font-weight:700; color:var(--mm-red); border:1px solid var(--mm-red);
 }
 .mm-rk-txt { display:flex; flex-direction:column; gap:2px; min-width:0; }
 .mm-rk-txt b { font-size:0.9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -13551,7 +13566,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-opt-list .seg3-btn.active { background:var(--mm-accent); color:#fff; font-weight:600; }
 .mm-opt-list .seg3-lbl { font-size:0.92em; }
 /* Description sous les menus (disposition, orientation) : petit, gris clair, italique */
-.mm-hint { font-size:0.74em; font-style:italic; color:#c8c8c8; margin-top:7px; line-height:1.4; }
+.mm-hint { font-size:0.74em; font-style:italic; color:color-mix(in srgb, var(--primary-text-color, #EDE0CC) 78%, var(--card-background-color, #111)); margin-top:7px; line-height:1.4; }
 .mm-header {
   display:flex; align-items:center; justify-content:space-between;
   padding:16px 20px 12px; border-bottom:1px solid var(--mm-border);
@@ -13574,7 +13589,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
   color:var(--mm-text); font-family:var(--font-sans); font-size:1em;
   outline:none; transition:border-color 0.15s; box-sizing:border-box;
 }
-.mm-input:focus { border-color:var(--mm-red); box-shadow:0 0 0 2px rgba(192,57,43,0.1); }
+.mm-input:focus { border-color:var(--mm-red); box-shadow:0 0 0 2px rgba(178,58,72,0.1); }
 .mm-input option { background:var(--mm-bg1); }
 .mm-textarea { min-height:66px; resize:vertical; }
 /* Coup de cœur : étoile jaune pleine si actif, contour gris sinon */
@@ -13589,7 +13604,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
 
 .mm-btn { padding:10px 18px; border-radius:8px; border:none; font-family:var(--font-sans); font-size:1em; font-weight:600; cursor:pointer; transition:all 0.15s; }
-.mm-btn-primary { background:var(--mm-red); color:#fff; }
+.mm-btn-primary { background:var(--mm-wine); color:#fff; }
 .mm-btn-primary:hover { background:var(--mm-red-h); transform:translateY(-1px); }
 .mm-btn-ghost { background:var(--mm-bg3); color:var(--mm-text); border:1px solid var(--mm-border); }
 .mm-btn-ghost:hover { background:var(--mm-bg2); }
@@ -13610,7 +13625,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
   font-size:1.38em; display:flex; align-items:center; justify-content:center;
   transition:all 0.15s;
 }
-.mm-btn-photo:hover { background:var(--mm-bg2); border-color:rgba(192,57,43,0.27); }
+.mm-btn-photo:hover { background:var(--mm-bg2); border-color:rgba(178,58,72,0.27); }
 
 /* Spinner */
 .mm-spinner {
@@ -13762,7 +13777,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-photo-url { margin-top:4px; font-size:0.84em; }
 .mm-photo-hint { font-size:0.72em; color:var(--mm-muted); margin-top:5px; line-height:1.35; }
 .hidden { display:none !important; }
-.mm-vivino-link  { display:inline-block; margin-top:8px; color:var(--mm-red); font-size:0.85em; text-decoration:none; border:1px solid rgba(192,57,43,0.3); padding:3px 10px; border-radius:20px; }
+.mm-vivino-link  { display:inline-block; margin-top:8px; color:var(--mm-red); font-size:0.85em; text-decoration:none; border:1px solid rgba(178,58,72,0.3); padding:3px 10px; border-radius:20px; }
 .mm-detail-grid  { display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:10px; }
 .mm-drow         { background:var(--mm-bg2); border-radius:8px; padding:9px 11px; border:1px solid var(--mm-border); }
 .mm-drow-label   { display:block; font-size:0.69em; text-transform:uppercase; letter-spacing:1px; color:var(--mm-muted); margin-bottom:2px; }
@@ -13785,7 +13800,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .mm-btn-drink:hover { background:linear-gradient(135deg,#8B2030,#B83042); transform:translateY(-1px); }
 .mm-btn-drink:disabled { opacity:0.5; cursor:not-allowed; transform:none; }
 .mm-btn-later {
-  background:var(--mm-bg3,#26211e); color:#F0C850;
+  background:var(--mm-bg3,#26211e); color:var(--brass-ink);
   border:1px solid rgba(201,168,76,0.55); font-weight:600;
 }
 .mm-btn-later:hover:not(:disabled) { border-color:#F0C850; background:rgba(201,168,76,0.16); transform:translateY(-1px); }
@@ -13832,18 +13847,18 @@ select.mm-pick:focus { border-color:var(--mm-red); }
   cursor:pointer; transition:all 0.13s;
 }
 .journal-filter-pill:hover { color:var(--mm-text); border-color:rgba(201,168,76,0.5); }
-.journal-filter-pill.active { background:rgba(201,168,76,0.2); border-color:#C9A84C; color:#F0C850; }
+.journal-filter-pill.active { background:rgba(201,168,76,0.2); border-color:#C9A84C; color:var(--brass-ink); }
 .journal-edit-btn {
   background:none; border:1px solid transparent; border-radius:7px; color:var(--mm-muted);
   cursor:pointer; font-size:0.86em; padding:2px 6px; flex-shrink:0; transition:all 0.14s;
 }
 .journal-edit-btn:hover { color:var(--mm-text); border-color:var(--mm-border); background:var(--mm-bg0); }
 .journal-edit-btn--pending {
-  color:#F0C850; background:rgba(201,168,76,0.14); border-color:rgba(201,168,76,0.45);
+  color:var(--brass-ink); background:rgba(201,168,76,0.14); border-color:rgba(201,168,76,0.45);
   font-size:0.76em; font-weight:700; padding:3px 8px;
 }
-.journal-edit-btn--pending:hover { background:rgba(201,168,76,0.26); border-color:#F0C850; color:#F0C850; }
-.journal-badge--pending { background:rgba(201,168,76,0.18); color:#F0C850; border:1px solid rgba(201,168,76,0.45); }
+.journal-edit-btn--pending:hover { background:rgba(201,168,76,0.26); border-color:#F0C850; color:var(--brass-ink); }
+.journal-badge--pending { background:rgba(201,168,76,0.18); color:var(--brass-ink); border:1px solid rgba(201,168,76,0.45); }
 .journal-main { display:flex; align-items:flex-start; gap:9px; }
 .journal-dot { width:10px; height:10px; border-radius:50%; flex-shrink:0; margin-top:5px; }
 .journal-name { font-size:1em; color:var(--mm-text); font-weight:600; }
@@ -13865,7 +13880,7 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .journal-badge {
   font-size:0.74em; font-weight:700; padding:2px 8px; border-radius:999px;
 }
-.journal-badge--sell { background:rgba(201,168,76,0.2); color:#F0C850; border:1px solid rgba(201,168,76,0.45); }
+.journal-badge--sell { background:rgba(201,168,76,0.2); color:var(--brass-ink); border:1px solid rgba(201,168,76,0.45); }
 .journal-badge--gift { background:rgba(39,174,143,0.18); color:#5CE0C0; border:1px solid rgba(39,174,143,0.45); }
 .journal-rec { font-size:0.92em; font-weight:600; color:var(--mm-text); }
 .journal-qty { font-size:0.78em; color:var(--mm-muted); margin-left:auto; font-weight:600; }

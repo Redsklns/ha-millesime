@@ -29,7 +29,7 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Responsive par largeur de carte** (container queries) : la carte s'adapte à sa colonne, pas à l'écran — utilisable en pleine largeur, demi-colonne ou panneau latéral
 - **Drag & drop** en 3D pour déplacer ou permuter les bouteilles
 - Vue mémorisée d'une session à l'autre, et configurable via YAML (`default_view`)
-- S'adapte au **thème** Home Assistant (clair / sombre)
+- S'adapte au **thème** Home Assistant (clair / sombre) ; couleurs d'accent réglables en YAML (`accent_color`, `header_accent_color`)
 
 ### En-tête
 - **Trois cases au choix** : bouteilles, casiers, valeur, à boire, places libres, carte des vins, journal ou sélection multiple — ⚙️ Options → 🎨 Personnalisation, mémorisé pour votre compte Home Assistant. Le reste est dans le menu ⋯
@@ -157,13 +157,15 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
 ### [8.0.1] — 2026-12
-Une sélection qui se voit, et deux retouches repérées sur iPhone le soir de la sortie.
+Des couleurs accordées aux nouvelles bouteilles, une sélection qui se voit, et les retouches demandées après la 8.0.0.
 
+- 🎨 **Une palette prise sur la cave** — bordeaux des capsules, chêne des clayettes, laiton des numéros : le bleu du thème Home Assistant ne se mêle plus au rendu 3D. Vues bouteilles et pastilles, liserés des casiers et carte du monde suivent les mêmes teintes, plus profondes et mieux distinctes pour un daltonien. Fonds et textes restent ceux de votre thème. Pour retrouver sa couleur : `accent_color: var(--primary-color)` dans la configuration YAML de la carte
 - ✨ **La bouteille sélectionnée est entourée en entier** — un trait doré suit toute sa silhouette, du culot au bouchon, au lieu d'un anneau sur le devant : net pour une sélection multiple ou une recherche, lumineux pour un vin localisé. Même principe en vue bouteilles et en vue pastilles, où la coche qui cachait le goulot disparaît
 - 🐛 **L'aperçu ne cache plus la bouteille** — quand un vin a une photo, sa fiche rapide s'agrandissait une fois la photo chargée et recouvrait la bouteille qui venait de sortir. Elle se place maintenant à côté de la bouteille, et la photo se réduit s'il manque de la place
 - 🐛 **La clayette ouverte tient en entier dans l'écran** — sur téléphone, avec l'édition des casiers verrouillée, son bord gauche était coupé
 - 🐛 **Petites caves à la bonne taille** (merci Usernet) — en vue 3D, une cave de service de trois bouteilles par clayette remplissait toute la largeur de la carte, avec des bouteilles énormes. Ses clayettes gardent maintenant une taille normale et sont centrées ; à partir de six bouteilles de large, rien ne change
 - ✨ **Casiers verrouillés, bouton « Ajouter » direct** (merci mrgrlscz) — quand l'édition des casiers est verrouillée, « Un casier » disparaît du menu et « Ajouter » ouvre tout de suite l'ajout d'un vin. Une cave encore sans casier garde le choix, et Options → Casiers permet toujours d'en ajouter un
+- 🐛 **Textes lisibles en thème clair** — les mentions dorées, les aides en italique et la légende de la carte du monde se confondaient avec leur fond
 
 ### [8.0.0] — 2026-12
 La version de Noël : une cave qui s'ouvre sous vos doigts.
