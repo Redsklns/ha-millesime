@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "8.0.2";
+const MILLESIME_CARD_VERSION = "8.0.3";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -10502,6 +10502,16 @@ class MillesimeCard extends HTMLElement {
     [...ghostPts].reverse().forEach(([r, y]) => ghostShape.lineTo(-r, GHOST_HALF - y));
     const emptyGeo = new THREE.ShapeGeometry(ghostShape);
     emptyGeo.rotateX(-Math.PI / 2);
+    // La même silhouette, prête à être cernée (v8.0.3) : chaque point porte la direction
+    // du bord à cet endroit, d'où le trait tire son écart
+    const ghostHull = emptyGeo.clone();
+    {
+      const p = ghostHull.attributes.position, n = ghostHull.attributes.normal, N = p.count, a = new THREE.Vector3(), b = new THREE.Vector3();
+      for (let i = 0; i < N; i++) {
+        a.fromBufferAttribute(p, (i + N - 1) % N); b.fromBufferAttribute(p, (i + 1) % N);
+        b.sub(a).normalize(); n.setXYZ(i, b.x, b.y, b.z);
+      }
+    }
     // Contour de la silhouette (remplace l'anneau)
     const ghostEdge = new THREE.BufferGeometry().setFromPoints(
       ghostPts.map(([r, y]) => new THREE.Vector3(r, 0, -(GHOST_HALF - y)))
@@ -10861,25 +10871,34 @@ class MillesimeCard extends HTMLElement {
     const flat = { depthTest: false, depthWrite: false, transparent: true, stencilWrite: true };
     const maskMat = keepForTrash(new THREE.MeshBasicMaterial({ ...flat, colorWrite: false,
       stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp }));
-    const strokeMat = (width, opacity) => {
+    const strokeMat = (width, opacity, flatShape = false) => {
       const m = keepForTrash(new THREE.MeshBasicMaterial({ ...flat, color: SEL_GOLD, toneMapped: false, opacity,
         side: THREE.DoubleSide, stencilFunc: THREE.NotEqualStencilFunc }));
       m.onBeforeCompile = (sh) => {
         sh.uniforms.pxToClip = pxToClip;
         sh.uniforms.strokePx = { value: width };
+        // Bouteille : on s'écarte selon la normale. Ombre à plat : perpendiculairement au bord
         sh.vertexShader = "uniform vec2 pxToClip; uniform float strokePx;\n" + sh.vertexShader.replace("#include <project_vertex>",
           `#include <project_vertex>
-           gl_Position.xy += normalize((normalMatrix * normal).xy + 1e-6) * pxToClip * strokePx * gl_Position.w;`);
+           vec2 away = (normalMatrix * normal).xy;
+           ${flatShape ? "away = vec2(-away.y, away.x);" : ""}
+           gl_Position.xy += normalize(away + 1e-6) * pxToClip * strokePx * gl_Position.w;`);
       };
+      m.customProgramCacheKey = () => flatShape ? "mm-stroke-flat" : "mm-stroke";
       return m;
     };
     const sharpLine = strokeMat(2.4, 1), glowLine = strokeMat(1.9, 1);
-    const glowMats  = [9, 8, 7, 6, 5, 4, 3].map((w) => strokeMat(w, 0.05 + 0.012 * (9 - w)));
+    const GLOW = [9, 8, 7, 6, 5, 4, 3], glowOp = (w) => 0.05 + 0.012 * (9 - w);
+    const glowMats  = GLOW.map((w) => strokeMat(w, glowOp(w)));
+    let ghostMats = null;                                // créés au premier déplacement
     const hullOf = (set) => set.hull ||= keepForTrash(mmMergeGeos(THREE,
       [set.body, set.cap, set.cork, set.corkTop, set.plaque, ...(set.muselet || [])].filter(Boolean).map((g) => g.clone())));
     let lastRef = 0;
     const addOutline = (grp, glow) => {
-      const hull = hullOf(grp.userData.set), ref = (lastRef = lastRef % 255 + 1), kit = new THREE.Group();
+      const empty = grp.userData.empty === true;         // l'ombre d'un emplacement vide
+      const hull = empty ? ghostHull : hullOf(grp.userData.set), ref = (lastRef = lastRef % 255 + 1), kit = new THREE.Group();
+      if (empty && !ghostMats) keepForTrash(ghostHull);
+      if (empty) ghostMats ||= { glow: GLOW.map((w) => strokeMat(w, glowOp(w), true)), line: strokeMat(1.9, 1, true) };
       const add = (mat, order) => {
         const m = new THREE.Mesh(hull, mat);
         m.renderOrder = order;
@@ -10887,8 +10906,8 @@ class MillesimeCard extends HTMLElement {
         kit.add(m);
       };
       add(maskMat, 20);
-      if (glow) glowMats.forEach((m) => add(m, 21));
-      add(glow ? glowLine : sharpLine, 22);
+      if (glow) (empty ? ghostMats.glow : glowMats).forEach((m) => add(m, 21));
+      add(empty ? ghostMats.line : glow ? glowLine : sharpLine, 22);
       grp.add(kit);
       return kit;
     };
@@ -11361,10 +11380,14 @@ class MillesimeCard extends HTMLElement {
     contactGeo.dispose();
 
     // Marqueur de dépôt (drag & drop)
-    const dropRing = new THREE.Mesh(new THREE.RingGeometry(0.50, 0.62, 40), new THREE.MeshBasicMaterial({ color: 0xC9A84C }));
-    dropRing.rotateX(-Math.PI / 2);
-    dropRing.visible = false;
-    scene.add(dropRing);
+    let dropKit = null, dropOn = null;
+    const markDrop = (o) => {
+      const on = o && (o.userData.empty ? o : o.parent);
+      if (on === dropOn) return;
+      if (dropKit) dropOn.remove(dropKit);
+      dropOn = on || null;
+      dropKit = on ? addOutline(on, true) : null;
+    };
 
     // ── Cadrage au plus juste : pleine largeur, hauteur exacte ──
     const bbox = new THREE.Box3().setFromObject(scene);
@@ -12120,13 +12143,11 @@ class MillesimeCard extends HTMLElement {
       if (hitObj) {
         hoverTarget = hitObj.userData;
         hoverObj = hitObj;
-        const p = hitObj.userData.empty ? hitObj.position : hitObj.parent.position;
-        dropRing.position.set(p.x, p.y + 0.02, p.z);
-        dropRing.visible = true;
+        markDrop(hitObj);
       } else {
         hoverTarget = null;
         hoverObj = null;
-        dropRing.visible = false;
+        markDrop(null);
       }
       _lastPtrEvt = e;            // v7.1.11 : mémorisé pour le défilement auto
       updateAutoScroll(e);
@@ -12156,7 +12177,7 @@ class MillesimeCard extends HTMLElement {
       const group = drag.group, orig = drag.orig;
       const t = hoverTarget, tObj = hoverObj;
       hoverTarget = null; hoverObj = null;
-      dropRing.visible = false;
+      markDrop(null);
       drag = null;
       if (!wasActive) { draw(); return; }      // simple clic → onPick s'en charge
       // Empêcher le "click" synthétisé juste après le drag d'ouvrir une fiche
@@ -12827,15 +12848,15 @@ const CARD_CSS = `<style>
    avec un halo quand elle est localisée */
 .dot--selected, .dot--bulk, .dot--filled.dot--selected:hover, .dot--filled.dot--bulk:hover { filter:none; }
 .dot--selected, .dot--bulk { position:relative; z-index:4; }
-.dot-cell:has(.dot--selected), .dot-cell:has(.dot--bulk) { overflow:visible; }   /* le trait dépasse un peu de la cellule */
-.dot--selected svg, .dot--bulk svg {
+.dot-cell:has(.dot--selected), .dot-cell:has(.dot--bulk), .dot-cell:has(.dot--drag-over) { overflow:visible; }   /* le trait dépasse un peu de la cellule */
+.dot--selected svg, .dot--bulk svg, .dot--drag-over svg {
   --o:#FFB419; overflow:visible;
   filter:drop-shadow(1px 0 0 var(--o)) drop-shadow(-1px 0 0 var(--o)) drop-shadow(0 1px 0 var(--o)) drop-shadow(0 -1px 0 var(--o));
 }
-.dot--selected svg {
+.dot--selected svg, .dot--drag-over svg {
   filter:drop-shadow(1px 0 0 var(--o)) drop-shadow(-1px 0 0 var(--o)) drop-shadow(0 1px 0 var(--o)) drop-shadow(0 -1px 0 var(--o)) drop-shadow(0 0 5px var(--o));
 }
-.dot--selected .bm-ground, .dot--bulk .bm-ground { display:none; }   /* l'ombre au sol ne fait pas partie du contour */
+.dot--selected .bm-ground, .dot--bulk .bm-ground, .dot--drag-over .bm-ground { display:none; }   /* l'ombre au sol ne fait pas partie du contour */
 .card--bulk .dot--empty { pointer-events:none; opacity:0.16; }
 .card--bulk .dot--filled { cursor:pointer; }
 .card--bulk .view3d-stage canvas { cursor:pointer; }
@@ -12882,7 +12903,10 @@ const CARD_CSS = `<style>
 .dot--dragging { opacity:0.25 !important; cursor:grabbing !important; }
 .dot--grab { transform:scale(1.3) translateY(-3px) !important; filter:drop-shadow(0 0 9px var(--gold)) !important; opacity:1 !important; position:relative; z-index:6; cursor:grabbing; }
 .dot--filled[draggable="true"] { cursor:grab; }
-.dot--drag-over { filter:drop-shadow(0 0 6px var(--accent)) !important; transform:scale(1.18) translateY(-2px); opacity:1 !important; }
+/* v8.0.3 : l'emplacement visé porte le même trait doré qu'une bouteille localisée */
+.dot--drag-over { filter:none !important; opacity:1 !important; position:relative; z-index:4; }
+.dot--empty.dot--drag-over svg { filter:drop-shadow(0 0 1.5px #FFB419) drop-shadow(0 0 4px #FFB419); }
+.dot--empty.dot--drag-over svg * { fill:none; stroke:#FFB419; stroke-width:0.5; stroke-dasharray:none; }
 
 /* ─── Scène 3D (Three.js) ─── */
 .view3d-stage {

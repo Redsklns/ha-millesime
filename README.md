@@ -159,6 +159,9 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
 
+### [8.0.3] — 2026-12
+- ✨ **L'emplacement visé se voit mieux** — quand vous déplacez une bouteille, l'ombre de la place libre est entourée du même halo doré qu'une bouteille sélectionnée, à la place du rond jaune. Pareil pour une bouteille avec laquelle vous allez permuter, et dans les vues bouteilles et pastilles
+
 ### [8.0.2] — 2026-12
 Ce que vous avez payé, ce qu'il faut racheter, et votre cave importée depuis une autre application.
 
