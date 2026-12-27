@@ -40,6 +40,8 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Ajout par photo** 📷 : l'IA lit l'étiquette et remplit automatiquement la fiche
 - **Recherche par nom** : trouvez n'importe quel vin (nom, producteur, appellation, région, millésime)
 - **Estimation de prix** et suivi de la **valeur de la cave** dans le temps (graphique) : le relevé se fait tout seul à chaque changement
+- **Prix d'achat et plus-value** 💶 : ce que vous avez payé, séparé de la valeur actuelle, avec les deux courbes dans le temps
+- **À racheter** 🛒 : proposée quand vous sortez la dernière bouteille d'un vin ; à partager, ou à envoyer vers une liste de tâches Home Assistant
 - **Degré d'alcool** : saisi à la main, ou lu sur l'étiquette par l'IA
 - **Formats** : 75 cl, 50 cl, magnum, demi… chaque bouteille rendue à l'échelle dans son emplacement
 - **Coup de cœur** ⭐, commentaire par bouteille, fenêtre de dégustation (✅ à boire / ⏳ trop tôt / 🔴 passé l'apogée)
@@ -69,8 +71,9 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 - **Coordonnées par Gemini** : une bibliothèque locale de châteaux, appellations, régions et pays, remplie à la demande (service `update_geo_library` ou case à cocher dans ♻️ Compléter les fiches). Une clé déjà connue n'est jamais redemandée, et toute coordonnée aberrante est écartée
 
 ### Apogée & garde
-- **Profil de garde** 📈 : graphique dépliant, un segment horizontal par vin couvrant sa fenêtre d'apogée, ligne « aujourd'hui » — **filtres par couleur de vin et par région**
-- **Top 10 à ouvrir en priorité**, trié par urgence — les apogées **dépassées remontent en tête avec leur année réelle** (« avant 2020 ⚠️ »)
+- **Toutes les bouteilles, chacune avec sa courbe de garde** 📈 : montée, plateau, déclin et trait « aujourd'hui ». Type de vin écrit, bouteille 3D, localisation dans la cave d'un toucher
+- **Quatre groupes** : dépassés, à boire maintenant, bientôt prêts, à garder — les plus urgents en tête, avec **filtres par couleur et par région**
+- **Température de service et carafage** 🌡️ sur la fiche du vin, rappelés au moment de boire
 - Fenêtres d'apogée **resserrées et réalistes** générées par l'IA (fini les 2025-2045)
 
 ### Mobile & affichage
@@ -90,7 +93,7 @@ Intégration 100 % locale (vos données restent chez vous), pensée **mobile-fir
 
 ### Journal & import
 - **Journal de dégustation** 📓 : marquez une bouteille comme bue (note ⭐, date, commentaire), elle est archivée avec statistiques (nombre, note moyenne, total dépensé)
-- **Import Vinotag** 📥 : importez votre cave depuis un export CSV
+- **Import** 📥 : CellarTracker, Vivino, Excel, CSV ou Vinotag — choisissez le fichier sur votre téléphone, vérifiez la liste, importez. Les vins déjà en cave sont repérés, et l'import s'annule d'un bouton
 
 ### Intelligence artificielle
 - **Google Gemini 3** pour la recherche texte et la lecture de photo (repli automatique sur Gemini 2.5 si indisponible)
@@ -140,7 +143,7 @@ Sans clé, Millésime fonctionne avec Open Food Facts (recherche par nom et code
 
 ## 🛠️ Services disponibles
 
-Gestion des vins (`add_wine`, `update_wine`, `remove_wine`), des emplacements (`add_slot`, `update_slot`, `move_slot`, `remove_slot`), des casiers (`add_rack`, `update_rack`, `remove_rack` — avec `levels` pour la superposition et `cellar_id` pour la cave cible), des caves (`add_cellar`, `remove_cellar`, `rename_cellar`), dégustation (`drink_bottle`, `update_tasting`, `delete_tasting`), maintenance (`refresh_wines`, `update_geo_library`, `value_snapshot`) et import (`import_vinotag`, avec `cellar_id` optionnel).
+Gestion des vins (`add_wine`, `update_wine`, `remove_wine`), des emplacements (`add_slot`, `update_slot`, `move_slot`, `remove_slot`), des casiers (`add_rack`, `update_rack`, `remove_rack` — avec `levels` pour la superposition et `cellar_id` pour la cave cible), des caves (`add_cellar`, `remove_cellar`, `rename_cellar`), dégustation (`drink_bottle`, `update_tasting`, `delete_tasting`), maintenance (`refresh_wines`, `update_geo_library`, `value_snapshot`) et import (`import_wines`, `import_undo`, `import_vinotag`). Liste d'achats : `rebuy_add`, `rebuy_update`, `rebuy_remove`. Prix d'achat : `fill_purchase_prices`.
 
 > Les anciens services (`add_bottle`, `add_floor`…) restent acceptés comme alias pour la compatibilité des automatisations existantes.
 
@@ -155,6 +158,16 @@ L'intégralité de Millésime a été conçue et développée en collaboration a
 ## 📝 Changelog
 
 *Les 30 derniers jours — l'historique complet est disponible dans les [releases GitHub](https://github.com/Redsklns/ha-millesime/releases).*
+
+### [8.0.2] — 2026-12
+Ce que vous avez payé, ce qu'il faut racheter, et votre cave importée depuis une autre application.
+
+- ✨ **Onglet Apogée refait** (merci mrgrlscz) — toutes vos bouteilles, plus seulement dix : chacune avec son vrai visuel, son type écrit en toutes lettres et sa courbe de garde. Quatre compteurs servent de filtres, les plus urgentes sont en tête
+- ✨ **Température de service et carafage** — sur la fiche de chaque vin, et de nouveau au moment de « Boire ». Le conseil est déduit de la couleur, de l'âge et des tanins, sans appel à l'IA
+- ✨ **À racheter** — quand vous sortez la dernière bouteille d'un vin, Millésime propose de l'ajouter à la liste. Elle se partage, ou s'envoie vers une liste de tâches Home Assistant ; « Acheté » ouvre une fiche déjà remplie. Dans le menu ⋯, et en case d'en-tête si vous le souhaitez
+- ✨ **Prix d'achat** — séparé de la valeur actuelle, sur la fiche et dans l'export CSV. La fenêtre « Valeur de la cave » trace les deux courbes et la plus-value ; un vin sans prix d'achat y compte pour sa valeur actuelle
+- ✨ **Import CellarTracker, Vivino, Excel et CSV** — le fichier se choisit dans la carte, même sur téléphone. Vous voyez la liste avant d'importer, les vins déjà en cave sont décochés, les bouteilles vont dans un casier « À ranger » ou dans vos places libres, et l'import peut s'annuler. Les exports Vinotag passent aussi par là
+- 🐛 **Étiquettes des clayettes profondes** (merci fafane84) — sur une clayette à deux rangées, l'étiquette du casier restait cachée sous la planche
 
 ### [8.0.1] — 2026-12
 Des couleurs accordées aux nouvelles bouteilles, une sélection qui se voit, et les retouches demandées après la 8.0.0.

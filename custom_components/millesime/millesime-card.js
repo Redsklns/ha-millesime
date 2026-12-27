@@ -7,7 +7,7 @@
  * - Journal de dégustation, recherche dans la cave, déplacement de casier
  */
 
-const MILLESIME_CARD_VERSION = "8.0.1";
+const MILLESIME_CARD_VERSION = "8.0.2";
 
 // ── Budget quotidien Gemini (free tier) ─────────────────────────────────────
 // Estimation codée en dur : ~250 requêtes/jour (Gemini 2.5 Flash, quotas
@@ -1817,6 +1817,147 @@ const HDR_ICON_PATHS = {
 const HDR_ICONS = [["bow-tie", "Nœud papillon"], ["wine-glass", "Verre"], ["grapes", "Grappe"],
   ["corkscrew", "Tire-bouchon"], ["wine-bottle", "Bouteille"], ["champagne-cork", "Bouchon"]];
 
+// ── Import CellarTracker, Vivino, Excel, Vinotag (v8.0.2) ────────────────────
+// Le fichier est lu dans le navigateur : rien à déposer sur le serveur.
+const impNorm = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Champ → intitulés de colonnes reconnus, du plus sûr au plus vague
+const IMP_FIELDS = {
+  name:        ["Nom du vin", "wine", "wine name", "nom du vin", "nom", "vin", "cuvee", "userwine1", "designation"],
+  producer:    ["Domaine", "producer", "winery", "domaine", "producteur", "chateau", "wine domain"],
+  vintage:     ["Millésime", "vintage", "millesime", "annee", "millesime year"],
+  qty:         ["Nombre de bouteilles", "quantity", "user cellar count", "quantite", "qte", "nombre de bouteilles", "nb bouteilles", "nombre", "nb", "bouteilles", "bottle quantity", "stock", "qty"],
+  type:        ["Couleur", "wine type", "type de vin", "type", "couleur", "color", "colour", "category"],
+  appellation: ["Appellation", "appellation"],
+  region:      ["Région", "region", "wine region"],
+  country:     ["Pays", "country", "pays", "wine country"],
+  grapes:      ["Cépages", "varietal", "master varietal", "cepages", "cepage", "grapes"],
+  size:        ["Format", "bottle size", "size", "format", "contenance", "taille"],
+  price_paid:  ["Prix d'achat", "prix d achat", "prix achat", "purchase price", "bottle cost", "price", "bottle buying price", "cout", "prix paye", "prix"],
+  price:       ["Valeur actuelle", "valuation", "myvalue", "my value", "valeur actuelle", "valeur", "ctvalue", "ct value", "prix actuel", "estimation", "bottle real price"],
+  drink_from:  ["À boire à partir de", "beginconsume", "begin consume", "a boire a partir de", "a boire de", "a partir de", "debut apogee", "apogee debut", "wine apogee start"],
+  drink_until: ["À boire avant", "endconsume", "end consume", "a boire avant", "jusqu a", "fin apogee", "apogee fin", "wine apogee end"],
+  window:      ["Apogée (« 2025 - 2032 »)", "drinking window", "apogee", "garde"],
+  added:       ["Date d'achat", "purchase date", "purchasedate", "date d achat", "date achat", "delivery date", "last bottle added"],
+  store:       ["Lieu d'achat", "store", "store name", "storename", "lieu d achat", "magasin", "caviste", "fournisseur", "boutique"],
+  place:       ["Emplacement", "bin", "location", "emplacement", "casier", "rangement"],
+  notes:       ["Commentaire", "bottle note", "private note", "personal note", "commentaire", "commentaires", "remarques", "notes", "wine comment"],
+};
+const IMP_COUNTRY = { france: "France", italy: "Italie", spain: "Espagne", portugal: "Portugal", germany: "Allemagne", austria: "Autriche", switzerland: "Suisse", "united states": "États-Unis", usa: "États-Unis", argentina: "Argentine", chile: "Chili", australia: "Australie", "south africa": "Afrique du Sud", "new zealand": "Nouvelle-Zélande", greece: "Grèce", hungary: "Hongrie", lebanon: "Liban" };
+const IMP_REGION = { burgundy: "Bourgogne", rhone: "Vallée du Rhône", "rhone valley": "Vallée du Rhône", "northern rhone": "Vallée du Rhône", "southern rhone": "Vallée du Rhône", "loire valley": "Val de Loire", loire: "Val de Loire", "languedoc roussillon": "Languedoc-Roussillon", languedoc: "Languedoc-Roussillon", "southwest france": "Sud-Ouest", "sud ouest": "Sud-Ouest", corsica: "Corse", savoy: "Savoie", tuscany: "Toscane", piedmont: "Piémont", "vallee du rhone": "Vallée du Rhône", "val de loire": "Val de Loire", bourgogne: "Bourgogne", toscana: "Toscane", piemonte: "Piémont" };
+const impType = (v) => {
+  const t = " " + impNorm(v) + " ";
+  if (!t.trim()) return "";
+  if (/sparkl|effervesc|champagne|cremant|mousseux|petillant|prosecco|cava/.test(t)) return "sparkling";
+  if (/dessert|sweet|fortif|moelleux|liquoreux|doux|porto? |sauternes/.test(t)) return "dessert";
+  if (/ros[ei]/.test(t)) return "rose";
+  if (/white|blanc|weiss|bianco/.test(t)) return "white";
+  if (/red|rouge|rosso|tinto/.test(t)) return "red";
+  return "";
+};
+const impNum = (v) => { const s = String(v ?? "").replace(/[^\d.,-]/g, ""); if (!s) return 0; const c = s.lastIndexOf(","), d = s.lastIndexOf("."); const n = parseFloat(c > d ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "")); return n > 0 ? n : 0; };
+const impYear = (v) => { const m = String(v ?? "").match(/\b(1[89]\d\d|20\d\d)\b/g); return m ? m[m.length - 1] : ""; };
+const impDate = (v) => {
+  const s = String(v ?? "").trim(); let m;
+  if (/^\d{5}(\.\d+)?$/.test(s)) return new Date((parseFloat(s) - 25569) * 864e5).toISOString().slice(0, 10);   // date Excel
+  if ((m = s.match(/^(\d{4})-(\d\d)-(\d\d)/))) return m[0];
+  if ((m = s.match(/^(\d{1,2})[/.](\d{1,2})[/.](\d{4})/))) { let [, a, b, y] = m; if (+b > 12) [a, b] = [b, a]; return `${y}-${b.padStart(2, "0")}-${a.padStart(2, "0")}`; }
+  return "";
+};
+const impSize = (v) => {
+  const s = String(v ?? "").toLowerCase().replace(",", "."); if (!s.trim()) return "75cl";
+  if (/magnum/.test(s)) return /double/.test(s) ? "300cl" : "150cl"; if (/demi|half/.test(s)) return "37.5cl";
+  const n = parseFloat(s); if (!n) return "75cl"; const cl = /ml/.test(s) ? n / 10 : /cl/.test(s) ? n : n <= 18 ? n * 100 : n > 100 ? n / 10 : n;
+  return BOTTLE_SIZES.map(([k]) => k).sort((a, b) => Math.abs(parseFloat(a) - cl) - Math.abs(parseFloat(b) - cl))[0];
+};
+// Fichier zip (Excel et export Vivino) : le navigateur sait décompresser tout seul
+const impZip = (buf) => {
+  const d = new DataView(buf), out = {}; let e = buf.byteLength - 22;
+  while (e >= 0 && d.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("Fichier illisible.");
+  for (let i = 0, p = d.getUint32(e + 16, true), n = d.getUint16(e + 10, true); i < n; i++) {
+    const nl = d.getUint16(p + 28, true), name = new TextDecoder().decode(new Uint8Array(buf, p + 46, nl)), how = d.getUint16(p + 10, true), size = d.getUint32(p + 20, true), at = d.getUint32(p + 42, true);
+    out[name] = async () => {
+      const raw = new Uint8Array(buf, at + 30 + d.getUint16(at + 26, true) + d.getUint16(at + 28, true), size);
+      if (!how) return raw.slice().buffer;
+      let ds; try { ds = new DecompressionStream("deflate-raw"); } catch (x) { throw new Error("Ce navigateur ne sait pas ouvrir ce fichier. Enregistrez-le en CSV."); }
+      return new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
+    };
+    p += 46 + nl + d.getUint16(p + 30, true) + d.getUint16(p + 32, true);
+  }
+  return out;
+};
+const impText = (buf) => { try { return new TextDecoder("utf-8", { fatal: true }).decode(buf).replace(/^\ufeff/, ""); } catch (e) { return new TextDecoder("windows-1252").decode(buf); } };
+const impCsv = (text) => {
+  const head = text.slice(0, 4000).split(/\r?\n/)[0], sep = ["\t", ";", ","].sort((a, b) => head.split(b).length - head.split(a).length)[0];
+  const rows = []; let r = [], c = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const k = text[i];
+    if (q) { if (k === '"') { if (text[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += k; }
+    else if (k === '"' && !c) q = true;
+    else if (k === sep) { r.push(c); c = ""; }
+    else if (k === "\n") { r.push(c.replace(/\r$/, "")); rows.push(r); r = []; c = ""; }
+    else c += k;
+  }
+  if (c || r.length) { r.push(c); rows.push(r); }
+  return rows;
+};
+const impXlsx = async (zip) => {
+  const xml = async (n) => zip[n] ? new DOMParser().parseFromString(impText(await zip[n]()), "application/xml") : null;
+  const tag = (x, n) => [...(x?.getElementsByTagNameNS("*", n) || [])], txt = (x) => tag(x, "t").map((t) => t.textContent).join("");
+  const strings = tag(await xml("xl/sharedStrings.xml"), "si").map(txt);
+  const sheets = Object.keys(zip).filter((n) => /^xl\/worksheets\/[^/]+\.xml$/.test(n)).sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  let best = [];
+  for (const n of sheets) {                      // la feuille la plus remplie est la bonne
+    const rows = tag(await xml(n), "row").map((r) => { const o = []; for (const c of tag(r, "c")) {
+      const col = [...(c.getAttribute("r") || "").replace(/\d/g, "")].reduce((a, k) => a * 26 + k.charCodeAt(0) - 64, 0) - 1, t = c.getAttribute("t"), v = tag(c, "v")[0]?.textContent ?? "";
+      o[col < 0 ? o.length : col] = t === "s" ? strings[+v] ?? "" : t === "inlineStr" ? txt(c) : v;
+    } return Array.from(o, (x) => x ?? ""); });
+    if (rows.length > best.length) best = rows;
+  }
+  return best;
+};
+const impMap = (head) => {
+  const h = head.map(impNorm), map = {}, used = new Set();
+  for (const [f, [, ...names]] of Object.entries(IMP_FIELDS)) for (const n of names) { const i = h.findIndex((x, j) => x === n && !used.has(j)); if (i >= 0) { map[f] = i; used.add(i); break; } }
+  return map;
+};
+// Lit le fichier et renvoie { source, head, rows, map }
+const impRead = async (file) => {
+  const buf = await file.arrayBuffer(), sig = new Uint8Array(buf, 0, Math.min(2, buf.byteLength)); let rows, inner = file.name;
+  if (sig[0] === 0x50 && sig[1] === 0x4b) {
+    const zip = impZip(buf);
+    if (zip["xl/workbook.xml"]) rows = await impXlsx(zip);
+    else { const n = Object.keys(zip).find((k) => /(^|\/)cellar\.csv$/i.test(k)); if (!n) throw new Error("Ce fichier zip ne contient pas de cave (cellar.csv)."); inner = n; rows = impCsv(impText(await zip[n]())); }
+  } else if (sig[0] === 0xd0 && sig[1] === 0xcf) throw new Error("Ancien format Excel (.xls). Enregistrez-le en .xlsx ou en CSV.");
+  else rows = impCsv(impText(buf));
+  rows = rows.filter((r) => r.some((c) => String(c).trim()));
+  // La ligne des titres n'est pas toujours la première (tableau Excel avec un intitulé au-dessus)
+  let at = 0, score = 0; rows.slice(0, 15).forEach((r, i) => { const s = Object.keys(impMap(r)).length; if (s > score) { score = s; at = i; } });
+  const head = (rows[at] || []).map((x) => String(x).trim()), h = head.map(impNorm);
+  const source = h.includes("iwine") || h.includes("beginconsume") ? "CellarTracker" : h.includes("user cellar count") || (h.includes("winery") && h.includes("wine name")) ? "Vivino" : h.includes("wine name") && h.includes("bottle quantity") ? "Vinotag" : /\.xlsx$/i.test(file.name) ? "Excel" : "Tableau";
+  return { source, file: file.name, inner, head, rows: rows.slice(at + 1), map: impMap(head) };
+};
+// Lignes → vins : une ligne par bouteille ou par vin, le tout regroupé
+const impWines = ({ rows, map, source }) => {
+  const by = new Map();
+  for (const r of rows) {
+    const g = (f) => map[f] == null ? "" : String(r[map[f]] ?? "").trim();
+    let name = g("name"); const producer = g("producer");
+    if (source === "Vivino" && producer && !impNorm(name).includes(impNorm(producer))) name = `${producer} ${name}`.trim();
+    if (!name) name = producer; if (!name) continue;
+    const y0 = impYear(g("vintage")), vintage = +y0 > 1800 ? y0 : g("vintage") ? "" : impYear(name);
+    if (vintage) name = name.replace(new RegExp(`\\s*\\b${vintage}\\b\\s*`), " ").trim() || name;
+    const size = impSize(g("size")), key = [impNorm(name), vintage, size].join("|"), qty = map.qty == null ? 1 : g("qty") === "" ? 1 : Math.round(impNum(g("qty")));
+    if (!qty) continue;                          // vin noté mais plus en cave
+    const win = g("window").match(/(19|20)\d\d/g) || [], paid = impNum(g("price_paid")), co = impNorm(g("country")), re = impNorm(g("region")), app = g("appellation");
+    let w = by.get(key);
+    if (!w) by.set(key, w = { name, vintage, size, qty: 0, paid: 0, paidN: 0, places: [], producer, type: impType(g("type")) || impType(app), appellation: /^unknown/i.test(app) ? "" : app, region: IMP_REGION[re] || (/^unknown/i.test(g("region")) ? "" : g("region")), country: IMP_COUNTRY[co] || g("country"), grapes: g("grapes"),
+      price: impNum(g("price")), drink_from: (impYear(g("drink_from")) || win[0] || "").replace("9999", ""), drink_until: (impYear(g("drink_until")) || win[1] || "").replace("9999", ""), added_date: impDate(g("added")), provenance: g("store"), notes: g("notes") });
+    w.qty += qty; if (paid) { w.paid += paid * qty; w.paidN += qty; } if (g("place")) w.places.push(g("place"));
+  }
+  return [...by.values()].map((w) => ({ ...w, price_paid: w.paidN ? Math.round(w.paid / w.paidN * 100) / 100 : 0 })).map((w) => ({ ...w, price: w.price || w.price_paid }));
+};
+
 // ── En-tête personnalisable (v8.0.0) ─────────────────────────────────────────
 // Trois cases au choix. `num` : la case affiche un chiffre ; sinon c'est un raccourci
 // (icône). `menu` : fonction à part entière, donc présente dans le menu ⋯ tant qu'elle
@@ -1829,6 +1970,7 @@ const HDR_TILES = {
   free:    { label: "places",      name: "Places libres",      icon: "⬚",  num: (c) => c.free },
   map:     { label: "carte",       name: "Carte des vins",     icon: "🌍", menu: "Carte des vins" },
   journal: { label: "journal",     name: "Journal",            icon: "📓", menu: "Journal" },
+  rebuy:   { label: "à racheter",  name: "À racheter",         icon: "🛒", menu: "À racheter", num: (c) => c.rebuy },
   bulk:    { label: "sélection",   name: "Sélection multiple", icon: "☑️", menu: "Sélection multiple" },
 };
 const HDR_TILES_DEFAULT = ["bottles", "racks", "value"];
@@ -2249,6 +2391,7 @@ class MillesimeCard extends HTMLElement {
       cellar, cellars, wines,
       tasting_log: raw?.tasting_log || [],
       exit_log:    raw?.exit_log    || [],
+      rebuy:       raw?.rebuy       || [],
       ai_usage:    raw?.ai_usage    || null,
       // v7.5.0 : la bibliothèque de coordonnées. Cette projection est une liste
       // BLANCHE — tout champ oublié ici n'atteint jamais la carte, sans la
@@ -2618,7 +2761,11 @@ class MillesimeCard extends HTMLElement {
     box.className = "mm-box" + ((type === "bottlelist" || type === "racklist") ? " mm-box-wide" : "");
 
     if (type === "rack")     box.innerHTML = this._rackFormHTML(opts.rack, opts);
-    if (type === "bottle")    box.innerHTML = this._bottleFormHTML(opts.wine, opts.slot);
+    if (type === "bottle")    box.innerHTML = this._bottleFormHTML(opts.wine, opts.slot, opts.preset);
+    this._rebuyDone = opts.rebuyId || null;
+    if (type === "rebuy")     box.innerHTML = this._rebuyHTML();
+    if (type === "rebuyask")  box.innerHTML = this._rebuyAskHTML(opts.wine);
+    if (type === "import")    box.innerHTML = this._importHTML();
     if (type === "detail")    box.innerHTML = this._detailHTML(opts.wine);
     if (type === "duplicate") box.innerHTML = this._addSlotFormHTML(opts.wine);
     if (type === "history")   box.innerHTML = this._historyHTML();
@@ -2659,6 +2806,9 @@ class MillesimeCard extends HTMLElement {
       this._bindHistory(box);
     }
     if (type === "drink")     this._bindDrinkForm(box, opts.wine);
+    if (type === "rebuy")     this._bindRebuy(box);
+    if (type === "rebuyask")  this._bindRebuyAsk(box, opts.wine);
+    if (type === "import")    this._bindImport(box, opts.file);
     if (type === "release")   this._bindReleaseForm(box, opts);
     if (type === "bulkmove")  this._bindBulkMove(box, opts.items);
     if (type === "tastingedit") this._bindTastingEdit(box, opts.entry, opts.from);
@@ -2677,6 +2827,7 @@ class MillesimeCard extends HTMLElement {
   }
 
   _closeModal() {
+    this._ptW?.clear();
     this._modalType = null;
     this._modal?.remove();      this._modal      = null;
     this._modalStyle?.remove(); this._modalStyle = null;
@@ -3171,10 +3322,10 @@ class MillesimeCard extends HTMLElement {
     return ctx;
   }
 
-  _bottleFormHTML(wine, pendingSlot) {
+  _bottleFormHTML(wine, pendingSlot, preset) {
     const racks = this._data?.cellar?.racks || [];
     const isEdit = !!wine;
-    const b = wine || {};
+    const b = wine || preset || {};
     return `
       <div class="mm-header">
         <span class="mm-title">${isEdit ? "Modifier le vin" : "Ajouter un vin"}</span>
@@ -3253,15 +3404,19 @@ class MillesimeCard extends HTMLElement {
             </select>
           </div>
           <div class="mm-field">
-            <label class="mm-label">Prix (€)</label>
-            <input class="mm-input" id="bt-price" type="number" step="0.5" min="0" value="${b.price || ""}">
+            <label class="mm-label">Alcool (% vol)</label>
+            <input class="mm-input" id="bt-alcohol" type="number" step="0.1" min="0" max="25" inputmode="decimal"
+              placeholder="13,5" value="${b.alcohol || ""}">
           </div>
         </div>
         <div class="mm-row">
           <div class="mm-field">
-            <label class="mm-label">Degré d'alcool (% vol)</label>
-            <input class="mm-input" id="bt-alcohol" type="number" step="0.1" min="0" max="25" inputmode="decimal"
-              placeholder="13,5" value="${b.alcohol || ""}">
+            <label class="mm-label">Prix d'achat (€)</label>
+            <input class="mm-input" id="bt-paid" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Payé par bouteille" value="${b.price_paid || ""}">
+          </div>
+          <div class="mm-field">
+            <label class="mm-label">Valeur actuelle (€)</label>
+            <input class="mm-input" id="bt-price" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Prix du marché" value="${b.price || ""}">
           </div>
         </div>
         <div class="mm-row">
@@ -3893,7 +4048,8 @@ class MillesimeCard extends HTMLElement {
         region:        txt("bt-region"),
         country:       txt("bt-country"),
         grapes:        txt("bt-grapes"),          // v7.1.9 : cépages (liste séparée par virgules)
-        price:         num("bt-price"),
+        price:         num("bt-price") || num("bt-paid"),   // sans prix de marché, la valeur part du prix payé
+        price_paid:    num("bt-paid"),
         alcohol:       Math.round(num("bt-alcohol") * 10) / 10,   // % vol, 0 = non renseigné
         drink_from:    txt("bt-from"),
         drink_until:   txt("bt-until"),
@@ -3941,7 +4097,10 @@ class MillesimeCard extends HTMLElement {
             }
           }
         }
+        const bought = !wine && this._rebuyDone;
+        if (bought) { try { await this._hass.callService(DOMAIN, "rebuy_remove", { id: bought }); } catch (e) { /* le vin est bien rangé : la liste se corrige à la main */ } }
         this._closeModal();
+        if (bought) this._showToast("success", "Rangé en cave et retiré de « À racheter »");
         // Rechargement immédiat (tous les add_wine/add_slot sont déjà persistés
         // à ce stade) + filet de sécurité différé
         await this._refreshAfterWrite();
@@ -4373,12 +4532,16 @@ class MillesimeCard extends HTMLElement {
             <div style="color:var(--mm-muted,#555);font-size:0.85em;margin-top:2px">${vr.toFixed(1)} / 5</div>` : ""}
           ${b.vivino_url ? `<a href="${safeUrl(b.vivino_url)}" target="_blank" class="mm-vivino-link">Voir sur Vivino →</a>` : ""}
         </div>
+        ${this._serveHTML(b)}
+        ${(() => { const q = this._rebuyOf(b); return `<button class="rb-in" id="det-rebuy">🛒 ${q ? "Sur votre liste « À racheter »" : "Ajouter à « À racheter »"}${q ? `<b>${q.qty} ×</b>` : ""}</button>`; })()}
         <div class="mm-detail-grid">
           ${_drow("Millésime",  b.vintage)}
           ${_drow("Format",     b.size || "75cl")}
           ${b.alcohol > 0 ? _drow("Degré", String(b.alcohol).replace(".", ",") + " % vol") : ""}
           ${_drow("Région",     [b.region, b.country].filter(Boolean).join(", "))}
-          <div class="mm-drow"><span class="mm-drow-label">Prix</span><span class="mm-drow-value det-price-display">${b.price ? `${b.price} €` : ""}</span></div>
+          ${(() => { const p = parseFloat(b.price) || 0, q = parseFloat(b.price_paid) || 0, d = p - q, eur = (v) => this._eur(v); return `
+          <div class="mm-drow"><span class="mm-drow-label">Prix d'achat</span><span class="mm-drow-value">${q ? eur(q) : "Non renseigné"}</span></div>
+          <div class="mm-drow"><span class="mm-drow-label">Valeur actuelle</span><span class="mm-drow-value det-price-display">${p ? eur(p) : ""}${p && q && Math.abs(d) >= 0.5 ? ` <em class="pv pv--${d > 0 ? "up" : "down"}">${d > 0 ? "+" : "−"}${Math.round(Math.abs(d) / q * 100)} %</em>` : ""}</span></div>`; })()}
           ${(b.slots?.length > 0) ? `<div class="mm-drow" style="grid-column:1/-1">
             <span class="mm-drow-label">Emplacements</span>
             <span class="mm-drow-value mm-slot-badges" style="margin-top:2px">${this._slotBadges(b.slots, b, true)}</span>
@@ -4412,7 +4575,7 @@ class MillesimeCard extends HTMLElement {
         </div>
         <div class="mm-footer-row">
           <button class="mm-btn mm-btn-danger" id="det-remove">🗑</button>
-          <button class="mm-btn mm-btn-ghost"  id="det-price">💰 Prix</button>
+          <button class="mm-btn mm-btn-ghost"  id="det-price">💰 Valeur</button>
           <button class="mm-btn mm-btn-ghost"  id="det-dup">+ Emplacement</button>
           <button class="mm-btn mm-btn-ghost"  id="det-edit">✏️ Modifier</button>
         </div>
@@ -4739,6 +4902,7 @@ class MillesimeCard extends HTMLElement {
           <div class="mm-detail-sub">${[wine.producer, wine.appellation].filter(Boolean).map(esc).join(" · ")}</div>
         </div>
 
+        ${this._serveHTML(wine)}
         ${multiSlot ? `
         <div class="mm-field">
           <label class="mm-label">Quelle bouteille ?</label>
@@ -4844,6 +5008,7 @@ class MillesimeCard extends HTMLElement {
             ? "Bouteille sortie — à noter plus tard dans le journal ⏳"
             : "Dégustation enregistrée 🍷"
         );
+        this._askRebuy(wine);
       } catch (err) {
         if (btnLater)  { btnLater.disabled  = false; btnLater.textContent  = "⏳ Noter plus tard"; }
         if (btnSubmit) { btnSubmit.disabled = false; btnSubmit.textContent = "🍷 Valider"; }
@@ -5134,6 +5299,7 @@ class MillesimeCard extends HTMLElement {
             ? `Vente de ${items.length} bouteille${items.length > 1 ? "s" : ""} enregistrée 💰`
             : `${items.length} bouteille${items.length > 1 ? "s" : ""} enregistrée${items.length > 1 ? "s" : ""} en cadeau 🎁`
         );
+        if (opts.wine) this._askRebuy(opts.wine);
       } catch (err) {
         this._showToast("error", "Erreur : " + (err.message || err));
         syncUI(false);
@@ -5470,11 +5636,12 @@ class MillesimeCard extends HTMLElement {
       const todo = [...root.querySelectorAll("[data-pt]")].slice(0, 4);
       if (!todo.length) return;
       const byId = Object.fromEntries((this._data?.wines || []).map(w => [w.id, w]));
-      try { if (!this._portraitRender(todo.map(el => byId[el.dataset.pt]).filter(Boolean))) return; }
+      const of = (el) => byId[el.dataset.pt] || this._ptW?.get(el.dataset.pt);
+      try { if (!this._portraitRender(todo.map(of).filter(Boolean))) return; }
       catch (e) { return; }                         // on garde la bouteille dessinée
       for (const el of todo) {
-        const w = byId[el.dataset.pt], src = w && this._portraitOf(w);
-        if (src) el.outerHTML = `<img class="gs-bt" src="${src}" alt="">`; else el.removeAttribute("data-pt");
+        const w = of(el), src = w && this._portraitOf(w);
+        if (src) el.outerHTML = `<img ${el.dataset.ptc == null ? 'class="gs-bt" ' : ""}src="${src}" alt="">`; else el.removeAttribute("data-pt");
       }
       this._ptTimer = setTimeout(step, 16);
     };
@@ -6084,7 +6251,7 @@ class MillesimeCard extends HTMLElement {
   _exportCSV() {
     const wines = this._data?.wines || [];
     const cols = ["Nom", "Millésime", "Type", "Appellation", "Région", "Pays", "Producteur",
-                  "Prix", "Note", "Degré", "Format", "Emplacement", "Événement", "Coup de cœur", "Apogée début", "Apogée fin",
+                  "Prix", "Prix d'achat", "Note", "Degré", "Format", "Emplacement", "Événement", "Coup de cœur", "Apogée début", "Apogée fin",
                   "Provenance", "Détail provenance"];
     const cell = (v) => {
       const s = String(v ?? "");
@@ -6098,7 +6265,7 @@ class MillesimeCard extends HTMLElement {
       for (const s of (w.slots || [])) {
         lines.push([
           w.name, w.vintage, t.label, w.appellation, w.region, w.country, w.producer,
-          w.price || "", w.vivino_rating || "", w.alcohol ? String(w.alcohol).replace(".", ",") : "", s.size || w.size || "75cl",
+          w.price || "", w.price_paid || "", w.vivino_rating || "", w.alcohol ? String(w.alcohol).replace(".", ",") : "", s.size || w.size || "75cl",
           this._slotLabel(s), evt, w.favorite ? "Oui" : "", w.drink_from || "", w.drink_until || "",
           prov.type ? prov.label : "", prov.detail,
         ].map(cell).join(";"));
@@ -6907,6 +7074,157 @@ class MillesimeCard extends HTMLElement {
     });
   }
 
+  // ── À racheter (v8.0.2) ─────────────────────────────────────────────────────
+  // La bouteille telle que dans la cave si son portrait est prêt, sinon sa silhouette en
+  // attendant : _fillPortraits la remplace. Vaut aussi pour un vin qui n'est pas en cave.
+  _portraitHTML(w, width) {
+    const src = this._portraitOf?.(w), t = WINE_TYPES[w.type] || WINE_TYPES.red;
+    if (src) return `<img src="${src}" alt="">`;
+    const id = `x${(this._ptN = (this._ptN || 0) + 1)}`; (this._ptW ||= new Map()).set(id, w);
+    return `<span data-pt="${id}" data-ptc="">${BOTTLE_MINI(t.color, width, w.type, false, w.size, shapeKindOf(w))}</span>`;
+  }
+  _miniOf(w, h = 54) {
+    return `<span class="rb-ico" style="height:${h}px">${this._portraitHTML(w, Math.round(h / 3.6))}</span>`;
+  }
+  _eur(v) { return v.toLocaleString("fr-FR", { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 }) + " €"; }
+  _rebuyOf(w) { const n = this._normText(w.name); return (this._data?.rebuy || []).find((r) => r.wine_id === w.id || (this._normText(r.name) === n && r.type === w.type)); }
+  _normText(s) { return impNorm(s); }
+  // Posé juste après la sortie de la dernière bouteille
+  _rebuyAskHTML(w) {
+    const t = WINE_TYPES[w.type] || WINE_TYPES.red, p = this._provenanceOf(w), paid = w.price_paid || 0;
+    return `
+      <div class="mm-header"><span class="mm-title">C'était la dernière</span><button class="mm-close" data-close>✕</button></div>
+      <div class="mm-body">
+        <div class="rb-ask">${this._miniOf(w, 150)}
+          <div><b>${esc(w.name)}</b>${w.vintage ? `<i>${esc(w.vintage)}</i>` : ""}<em style="color:${inkOf(t)}">${t.label}${w.appellation ? ` · ${esc(w.appellation)}` : ""}</em>
+            <p>${paid ? `Payé ${this._eur(paid)}` : w.price ? `Environ ${this._eur(w.price)}` : ""}${p.type && p.type !== "gift" && p.detail ? `<br>${esc(p.detail)}` : ""}</p></div></div>
+        <div class="rb-q"><span>Combien en racheter ?</span>${this._stepHTML("ask", 1)}</div>
+      </div>
+      <div class="mm-footer"><button class="mm-btn mm-btn-ghost" data-close>Non merci</button><button class="mm-btn mm-btn-primary" id="rb-yes">Ajouter à la liste</button></div>`;
+  }
+  _stepHTML(id, n) { return `<span class="rb-step" data-step="${esc(id)}"><button data-d="-1" aria-label="Moins" ${n < 2 ? "disabled" : ""}>−</button><b>${n}</b><button data-d="1" aria-label="Plus">+</button></span>`; }
+  _bindSteps(box, on) {
+    box.querySelectorAll(".rb-step").forEach((s) => s.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+      const o = s.querySelector("b"), n = Math.max(1, Math.min(99, +o.textContent + +b.dataset.d)); o.textContent = n; s.firstElementChild.disabled = n < 2; on?.(s.dataset.step, n);
+    })));
+  }
+  _bindRebuyAsk(box, w) {
+    this._bindSteps(box); this._fillPortraits(box);
+    box.querySelector("#rb-yes")?.addEventListener("click", async () => { if (await this._callService("rebuy_add", { ...this._rebuyFields(w), qty: +box.querySelector(".rb-step b").textContent })) this._showToast("success", "Ajouté à votre liste « À racheter »"); });
+  }
+  _rebuyFields(w) { const o = { wine_id: w.id }; for (const k of ["name", "vintage", "type", "shape", "producer", "appellation", "region", "country", "grapes", "size", "price", "price_paid", "alcohol", "provenance_type", "provenance", "food_pairing", "tasting_notes", "vivino_rating", "image_url"]) if (w[k]) o[k] = w[k]; return o; }
+  // À la sortie d'une bouteille : s'il n'en reste aucune et que le vin n'est pas déjà sur la liste
+  _askRebuy(w) { if (w && !this._allWines().some((x) => x.id === w.id) && !this._rebuyOf(w)) { this._openModal("rebuyask", { wine: w }); return true; } return false; }
+  _rebuyHTML() {
+    const l = this._data?.rebuy || [], sum = l.reduce((a, r) => a + (r.price_paid || r.price || 0) * r.qty, 0), n = l.reduce((a, r) => a + r.qty, 0);
+    const todos = Object.keys(this._hass?.states || {}).filter((k) => k.startsWith("todo.") && ((this._hass.states[k].attributes?.supported_features ?? 1) & 1));
+    return `
+      <div class="mm-header"><span class="mm-title">À racheter</span><button class="mm-close" data-close>✕</button></div>
+      <div class="mm-body">
+        ${l.length ? `<div class="rb-sum"><b>${n} bouteille${n > 1 ? "s" : ""}</b><span>${sum ? `environ ${Math.round(sum).toLocaleString("fr-FR")} €` : ""}</span></div>` : `<div class="acc-empty">Votre liste est vide.<br><br>Quand vous sortirez la dernière bouteille d'un vin, Millésime vous proposera de l'ajouter ici. Vous pouvez aussi le faire depuis la fiche d'un vin.</div>`}
+        ${l.map((r) => { const t = WINE_TYPES[r.type] || WINE_TYPES.red, p = this._provenanceOf(r), inn = this._allWines().filter((x) => this._normText(x.name) === this._normText(r.name)).reduce((a, x) => a + (x.slots || []).length, 0); return `
+          <div class="rb-row">${this._miniOf({ ...r, id: r.wine_id }, 78)}
+            <div class="rb-t"><b>${esc(r.name)}${r.vintage ? ` <span class="az-vint">${esc(r.vintage)}</span>` : ""}</b>
+              <span><em style="color:${inkOf(t)}">${t.label}</em>${r.price_paid ? ` · payé ${this._eur(r.price_paid)}` : r.price ? ` · environ ${this._eur(r.price)}` : ""}</span>
+              <span>${inn ? `Encore ${inn} en cave` : "Plus en cave"}${p.type && p.type !== "gift" && p.detail ? ` · ${esc(p.detail)}` : ""}</span>
+              <div class="rb-a">${this._stepHTML(r.id, r.qty)}<button class="rb-ok" data-got="${esc(r.id)}">Acheté</button><button class="rb-x" data-rm="${esc(r.id)}" aria-label="Retirer ${esc(r.name)} de la liste">✕</button></div></div></div>`; }).join("")}
+        ${l.length ? `<div class="rb-send"><b>L'emporter chez le caviste</b>
+          ${todos.length ? `<div class="rb-todo"><select class="mm-input" id="rb-todo" aria-label="Liste de tâches Home Assistant">${todos.map((k) => `<option value="${esc(k)}">${esc(this._hass.states[k].attributes?.friendly_name || k)}</option>`).join("")}</select><button class="mm-btn mm-btn-ghost" id="rb-send">Envoyer</button></div>` : ""}
+          <button class="mm-btn mm-btn-ghost rb-wide" id="rb-copy">Partager ou copier la liste</button></div>` : ""}
+      </div>
+      <div class="mm-footer"><button class="mm-btn mm-btn-ghost" data-close>Fermer</button></div>`;
+  }
+  _bindRebuy(box) {
+    this._fillPortraits(box);
+    const l = this._data?.rebuy || [], by = (id) => l.find((r) => r.id === id), line = (r) => `${r.qty} × ${r.name}${r.vintage ? " " + r.vintage : ""}${r.price_paid ? ` (payé ${this._eur(r.price_paid)})` : ""}`;
+    this._bindSteps(box, async (id, qty) => { const r = by(id); r.qty = qty; const n = l.reduce((a, x) => a + x.qty, 0), s = l.reduce((a, x) => a + (x.price_paid || x.price || 0) * x.qty, 0); box.querySelector(".rb-sum").innerHTML = `<b>${n} bouteille${n > 1 ? "s" : ""}</b><span>${s ? `environ ${Math.round(s).toLocaleString("fr-FR")} €` : ""}</span>`; try { await this._hass.callService(DOMAIN, "rebuy_update", { id, qty }); } catch (e) { this._showToast("error", "Erreur : " + (e.message || e)); } });
+    box.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", async () => { if (await this._callService("rebuy_remove", { id: b.dataset.rm })) this._openModal("rebuy"); }));
+    box.querySelectorAll("[data-got]").forEach((b) => b.addEventListener("click", () => { const r = by(b.dataset.got); this._openModal("bottle", { preset: { ...r, id: undefined, notes: "" }, rebuyId: r.id }); }));
+    box.querySelector("#rb-send")?.addEventListener("click", async () => { const e = box.querySelector("#rb-todo").value; try { for (const r of l) await this._hass.callService("todo", "add_item", { entity_id: e, item: line(r) }); this._showToast("success", `${l.length} vin${l.length > 1 ? "s" : ""} envoyé${l.length > 1 ? "s" : ""} vers « ${this._hass.states[e]?.attributes?.friendly_name || e} »`); } catch (x) { this._showToast("error", "Erreur : " + (x.message || x)); } });
+    box.querySelector("#rb-copy")?.addEventListener("click", async () => { const t = l.map(line).join("\n"); try { if (navigator.share) return await navigator.share({ title: "À racheter", text: t }); } catch (e) { if (e?.name === "AbortError") return; } try { await navigator.clipboard.writeText(t); this._showToast("success", "Liste copiée"); } catch (e) { this._showToast("warning", "Copie impossible sur cet appareil"); } });
+  }
+
+  // ── Import d'un fichier (v8.0.2) ────────────────────────────────────────────
+  _importHTML() {
+    const how = [["CellarTracker", ["Ouvrez cellartracker.com sur un ordinateur : l'export n'existe pas dans l'application.", "Allez dans « My Cellar », puis « Export ».", "Cochez les colonnes voulues (prix, valeur, garde) et choisissez CSV."]],
+      ["Vivino", ["Sur vivino.com, ouvrez les réglages, puis la gestion du compte.", "Demandez l'export de vos données. Il arrive par e-mail, parfois après un long délai.", "Envoyez le fichier zip ici, sans l'ouvrir. Il ne contient pas les prix payés."]],
+      ["Excel ou autre tableau", ["Une ligne par vin, avec les titres des colonnes sur la première ligne.", "Le nom du vin suffit. Millésime, couleur, prix et nombre sont repris s'ils y sont.", "Formats acceptés : .xlsx et .csv."]]];
+    return `
+      <div class="mm-header"><span class="mm-title">Importer des vins</span><button class="mm-close" data-close>✕</button></div>
+      <div class="mm-body"><div id="im">
+        <label class="im-drop"><input type="file" id="im-file" accept=".csv,.tsv,.txt,.xlsx,.zip"><b>Choisir un fichier</b><span>CellarTracker, Vivino, Excel, CSV ou Vinotag</span></label>
+        <div id="im-err" role="alert"></div>
+        <h4 class="im-h">Où trouver ce fichier ?</h4>
+        ${how.map(([t, s]) => `<details class="im-how"><summary>${t}</summary><ol>${s.map((x) => `<li>${x}</li>`).join("")}</ol></details>`).join("")}
+        <p class="im-n">Rien n'est ajouté à la cave avant votre accord : vous verrez d'abord la liste complète.</p>
+      </div></div>
+      <div class="mm-footer" id="im-foot"><button class="mm-btn mm-btn-ghost" data-close>Annuler</button></div>`;
+  }
+  _bindImport(box, file) {
+    const load = async (f) => {
+      const err = box.querySelector("#im-err"); err.textContent = "";
+      try { const d = await impRead(f); if (d.map.name == null && d.map.producer == null) d.need = true; this._importList(box, d); }
+      catch (e) { err.textContent = e.message || "Fichier illisible."; }
+    };
+    box.querySelector("#im-file")?.addEventListener("change", (e) => { if (e.target.files[0]) load(e.target.files[0]); });
+    if (file) load(file);
+  }
+  _importList(box, d) {
+    const all = this._rawWines || this._allWines(), im = box.querySelector("#im"), foot = box.querySelector("#im-foot");
+    const same = (w) => all.find((x) => String(x.vintage || "") === w.vintage && (impNorm(x.name) === impNorm(w.name) || impNorm(`${x.producer} ${x.name}`) === impNorm(w.name) || impNorm(x.name) === impNorm(`${w.producer} ${w.name}`)));
+    const racks = this._data?.cellar?.racks || [], occ = racks.reduce((a, r) => a + this._allWines().reduce((n, w) => n + (w.slots || []).filter((s) => s.rack_id === r.id).length, 0), 0), free = racks.reduce((a, r) => a + this._rackGeom(r).total, 0) - occ;
+    const st = { place: "rack", list: [], open: !!d.need };
+    const read = () => { st.list = impWines(d).map((w) => { const x = same(w); return { ...w, dup: x, on: !x }; }); };
+    const S = (n, a, b) => `${n.toLocaleString("fr-FR")} ${n > 1 ? b || a + "s" : a}`;
+    const paint = () => {
+      const on = st.list.filter((w) => w.on), nb = on.reduce((a, w) => a + w.qty, 0), dup = st.list.filter((w) => w.dup).length, bad = st.list.filter((w) => !w.type).length, okc = Object.keys(d.map).length;
+      const top = box.querySelector(".mm-body").scrollTop;
+      im.innerHTML = `
+        <div class="im-top"><b>${esc(d.source)}</b><span>${S(st.list.length, "vin")}, ${S(st.list.reduce((a, w) => a + w.qty, 0), "bouteille")}</span></div>
+        <details class="im-how" id="im-col" ${st.open ? "open" : ""}><summary>${okc} colonne${okc > 1 ? "s" : ""} reconnue${okc > 1 ? "s" : ""} sur ${d.head.length}</summary><div class="im-map">
+          ${Object.entries(IMP_FIELDS).map(([f, [lbl]]) => `<label><span>${lbl}</span><select class="mm-input" data-f="${f}"><option value="">Aucune</option>${d.head.map((h, i) => `<option value="${i}" ${d.map[f] === i ? "selected" : ""}>${esc(h || `Colonne ${i + 1}`)}</option>`).join("")}</select></label>`).join("")}</div></details>
+        ${st.list.length ? `
+        <h4 class="im-h">Où les ranger ?</h4>
+        <div class="im-seg" role="group" aria-label="Rangement"><button data-pl="rack" aria-pressed="${st.place === "rack"}"><b>Casier « À ranger »</b><span>Vous les placez ensuite vous-même</span></button><button data-pl="free" aria-pressed="${st.place === "free"}" ${free > 0 ? "" : "disabled"}><b>Places libres</b><span>${free > 0 ? `${S(free, "place libre", "places libres")}, dans l'ordre des casiers` : "Plus aucune place libre"}</span></button></div>
+        ${st.place === "free" && nb > free ? `<p class="im-w">Il manque ${S(nb - free, "place")} : le reste ira dans un casier « À ranger ».</p>` : ""}
+        <h4 class="im-h">Les vins<span><button class="im-lk" data-all="${on.length === st.list.length ? 0 : 1}">${on.length === st.list.length ? "Tout décocher" : "Tout cocher"}</button></span></h4>
+        ${dup ? `<p class="im-w">${S(dup, "vin")} déjà dans votre cave, décoché${dup > 1 ? "s" : ""} pour éviter les doublons. Si vous le${dup > 1 ? "s" : ""} cochez, les bouteilles s'ajoutent à la fiche existante.</p>` : ""}
+        ${bad ? `<p class="im-w">${S(bad, "vin")} sans couleur : choisissez-la dans la liste, sinon ce sera rouge.</p>` : ""}
+        ${st.list.map((w, i) => { const t = WINE_TYPES[w.type]; return `<div class="im-row${w.on ? "" : " off"}"><label><input type="checkbox" data-i="${i}" ${w.on ? "checked" : ""}>${this._miniOf({ ...w, type: w.type || "red", id: w.dup?.id }, 58)}
+          <span class="rb-t"><b>${esc(w.name)}${w.vintage ? ` <span class="az-vint">${esc(w.vintage)}</span>` : ""}</b><span>${t ? `<em style="color:${inkOf(t)}">${t.label}</em>` : ""}${[w.appellation || w.region, w.size !== "75cl" ? w.size.replace(".", ",") : ""].filter(Boolean).map((x) => (t ? " · " : "") + esc(x)).join("")}</span><span>${w.dup ? "Déjà dans votre cave" : w.price_paid ? `Payé ${this._eur(w.price_paid)}` : w.price ? `Valeur ${this._eur(w.price)}` : "Sans prix"}</span></span><strong>${w.qty} ×</strong></label>
+          ${w.type ? "" : `<select class="mm-input" data-ty="${i}" aria-label="Couleur de ${esc(w.name)}"><option value="">Couleur ?</option>${Object.entries(WINE_TYPES).map(([v, x]) => `<option value="${v}">${x.label}</option>`).join("")}</select>`}</div>`; }).join("")}`
+        : `<p class="im-w">Aucun vin trouvé. Indiquez ci-dessus quelle colonne contient le nom du vin.</p>`}`;
+      foot.innerHTML = `<button class="mm-btn mm-btn-ghost" id="im-back">Autre fichier</button><button class="mm-btn mm-btn-primary" id="im-go" ${nb ? "" : "disabled"}>${nb ? `Importer ${S(nb, "bouteille")}` : "Rien à importer"}</button>`;
+      box.querySelector(".mm-body").scrollTop = top;
+      this._fillPortraits(im);
+      im.querySelector("#im-col").ontoggle = (e) => { st.open = e.target.open; };
+      im.querySelectorAll("[data-f]").forEach((s) => { s.onchange = () => { if (s.value === "") delete d.map[s.dataset.f]; else d.map[s.dataset.f] = +s.value; read(); paint(); }; });
+      im.querySelectorAll("[data-pl]").forEach((b) => { b.onclick = () => { st.place = b.dataset.pl; paint(); }; });
+      im.querySelectorAll("[data-i]").forEach((c) => { c.onchange = () => { st.list[+c.dataset.i].on = c.checked; paint(); }; });
+      im.querySelectorAll("[data-ty]").forEach((s) => { s.onchange = () => { st.list[+s.dataset.ty].type = s.value; paint(); }; });
+      const a = im.querySelector("[data-all]"); if (a) a.onclick = () => { st.list.forEach((w) => { w.on = a.dataset.all === "1"; }); paint(); };
+      foot.querySelector("#im-back").onclick = () => this._openModal("import");
+      foot.querySelector("#im-go").onclick = async (e) => {
+        e.target.disabled = true; e.target.textContent = "Import en cours...";
+        const wines = on.map(({ dup, on: _o, paid, paidN, places, ...w }) => ({ ...w, type: w.type || "red", wine_id: dup?.id, comment: [...new Set(places)].slice(0, 3).join(", ") }));
+        try { await this._hass.callService(DOMAIN, "import_wines", { wines, place: st.place, cellar_id: this._cellarId || undefined, source: d.source }); await this._refreshAfterWrite(); this._importDone(box, on.length, nb, st.place, free, wines); }
+        catch (x) { this._showToast("error", "Erreur : " + (x.message || x)); e.target.disabled = false; e.target.textContent = "Réessayer"; }
+      };
+    };
+    read(); paint();
+  }
+  _importDone(box, n, nb, place, free, wines) {
+    const S = (k, a) => `${k.toLocaleString("fr-FR")} ${a}${k > 1 ? "s" : ""}`, miss = wines.filter((w) => !w.drink_until).length;
+    box.querySelector("#im").innerHTML = `<div class="im-done"><b>${S(nb, "bouteille")} importée${nb > 1 ? "s" : ""}</b><span>${S(n, "vin")}, ${place === "rack" ? "dans le casier « À ranger »" : nb > free ? "dans vos places libres et le casier « À ranger »" : "dans vos places libres"}</span></div>
+      ${miss ? `<p class="im-n">${S(miss, "vin")} sans date d'apogée. L'IA peut ${miss > 1 ? "les" : "le"} compléter, avec les arômes et les accords.</p><button class="mm-btn mm-btn-ghost rb-wide" id="im-ai">Compléter les fiches</button>` : ""}
+      <button class="mm-btn mm-btn-ghost rb-wide" id="im-undo">Annuler cet import</button>`;
+    box.querySelector("#im-foot").innerHTML = `<button class="mm-btn mm-btn-primary" id="im-end">Voir ma cave</button>`;
+    box.querySelector(".mm-body").scrollTop = 0;
+    box.querySelector("#im-end").onclick = () => this._closeModal();
+    box.querySelector("#im-ai")?.addEventListener("click", () => this._callService("refresh_wines", { fill_missing: true }).then((k) => k && this._showToast("info", "Les fiches se complètent en arrière-plan")));
+    box.querySelector("#im-undo").onclick = async () => { if (await this._callService("import_undo", {})) this._showToast("success", "Import annulé, votre cave est comme avant"); };
+  }
+
   // ── Historique valeur cave ──────────────────────────────────────────────────
 
   _historyHTML() {
@@ -6924,27 +7242,23 @@ class MillesimeCard extends HTMLElement {
             <div>Aucun historique enregistré.</div>
             <div style="font-size:0.85em;margin-top:6px">La valeur se relève toute seule à chaque changement dans la cave.</div>
           </div>` : `
-          <div class="hist-summary">
-            <div class="hist-stat">
-              <span class="hist-val">${last?.value ?? 0} €</span>
-              <span class="hist-lbl">Valeur actuelle</span>
-            </div>
-            <div class="hist-stat">
-              <span class="hist-val">${last?.bottles ?? 0}</span>
-              <span class="hist-lbl">Bouteilles</span>
-            </div>
-            <div class="hist-stat">
-              <span class="hist-val">${history.length}</span>
-              <span class="hist-lbl">Relevés</span>
-            </div>
-          </div>
-          <div id="hist-chart-wrap" style="width:100%;height:180px;margin-top:12px;background:var(--mm-bg0,#0D0D0D);border-radius:8px;border:1px solid var(--mm-border,#222)"></div>
+          ${(() => {
+            const v = last?.value || 0, c = last?.cost, d = v - (c || 0), e = (x) => Math.round(x).toLocaleString("fr-FR") + " €", S = (k) => k > 1 ? "s" : "";
+            const m = this._data.wines.filter((w) => !w.price_paid && w.price > 0 && (w.slots || []).length).length;
+            return `
+          <div class="vl-top"><div><small>Valeur actuelle</small><b>${e(v)}</b></div>${c ? `<div class="vl-gain${d < 0 ? " vl-gain--down" : ""}"><small>${d < 0 ? "Moins-value" : "Plus-value"}</small><b>${d < 0 ? "−" : "+"}${e(Math.abs(d))}</b>${Math.abs(d) / c >= 0.005 ? `<i>${d < 0 ? "−" : "+"}${Math.round(Math.abs(d) / c * 100)} %</i>` : ""}</div>` : ""}</div>
+          ${c ? `<div class="vl-leg"><span><i class="k1"></i>Valeur ${e(v)}</span><span><i class="k2"></i>Prix payé ${e(c)}</span></div>` : ""}
+          ${m ? `<p class="vl-note">${c ? `${m} vin${S(m)} sans prix d'achat : compté${S(m)} à ${m > 1 ? "leur" : "sa"} valeur actuelle, sans effet sur la plus-value.` : "Indiquez ce que vous avez payé dans la fiche de chaque vin pour suivre la plus-value, ou partez des valeurs actuelles."}</p>
+          <button class="mm-btn mm-btn-ghost rb-wide" id="hist-fill">${c ? `Reprendre ${m > 1 ? "leur" : "sa"} valeur comme prix d'achat` : "Reprendre les valeurs comme prix d'achat"}</button>` : ""}`;
+          })()}
+          <div id="hist-chart-wrap" class="vl-chart"></div>
           <div class="hist-table">
             ${[...history].reverse().slice(0, 12).map(h => `
               <div class="hist-row">
-                <span class="hist-date">${h.date}</span>
+                <span class="hist-date">${h.date.split("-").reverse().join("/")}</span>
                 <span class="hist-bottles">${h.bottles} 🍾</span>
-                <span class="hist-price">${h.value} €</span>
+                <span class="vl-cost">${h.cost ? "payé " + Math.round(h.cost).toLocaleString("fr-FR") + " €" : ""}</span>
+                <span class="hist-price">${Math.round(h.value).toLocaleString("fr-FR")} €</span>
               </div>`).join("")}
           </div>`}
       </div>
@@ -6959,6 +7273,11 @@ class MillesimeCard extends HTMLElement {
     const wrap = box.querySelector("#hist-chart-wrap");
     if (wrap) this._renderChart(wrap, this._data?.cellar?.value_history || []);
 
+    box.querySelector("#hist-fill")?.addEventListener("click", async () => {
+      const m = this._data.wines.filter((w) => !w.price_paid && w.price > 0 && (w.slots || []).length);
+      if (!(await this._confirm(`Recopier la valeur actuelle comme prix d'achat pour ${m.length} vin${m.length > 1 ? "s" : ""} ? Vous pourrez corriger chaque prix dans la fiche du vin.`))) return;
+      if (await this._callService("fill_purchase_prices", { cellar_id: this._cellarId || undefined })) { this._showToast("success", "Prix d'achat complétés"); this._openModal("history"); }
+    });
     box.querySelector("#hist-snapshot")?.addEventListener("click", async () => {
       const btn = box.querySelector("#hist-snapshot");
       btn.textContent = "⏳ Enregistrement...";
@@ -6987,113 +7306,27 @@ class MillesimeCard extends HTMLElement {
 
 
   _renderChart(wrap, history) {
-    wrap.innerHTML = "";
-
-    const tv      = this._hass?.themes?.themes?.[this._hass?.themes?.theme] || {};
-    const cBg     = tv['primary-background-color']  || '#0D0D0D';
-    const cGrid   = tv['divider-color']              || '#222';
-    const cMuted  = tv['secondary-text-color']       || '#555';
-    const cText   = tv['primary-text-color']         || '#EDE0CC';
-    const cAccent = this._config?.accent_color || '#B23A48';
-
-    if (!history || history.length === 0) {
-      wrap.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:${cMuted};font-size:0.92em;font-family:${this._fontSans||'Inter,sans-serif'}">Aucun relevé</div>`;
-      return;
-    }
-
-    if (history.length === 1) {
-      const h = history[0];
-      wrap.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:${cMuted};font-size:0.92em;font-family:${this._fontSans||'Inter,sans-serif'};gap:6px">
-        <div style="font-size:1.69em;font-weight:700;color:${cText};font-family:${this._fontSerif||'Playfair Display,serif'}">${h.value} €</div>
-        <div>${h.date} · ${h.bottles} bouteilles</div>
-        <div style="color:${cMuted};font-size:0.85em;margin-top:4px">Ajoutez un 2ᵉ relevé pour voir l'évolution</div>
-      </div>`;
-      return;
-    }
-
-    // ── SVG créé en DOM (pas en innerHTML) ──────────────────
-    const NS  = "http://www.w3.org/2000/svg";
-    const W   = wrap.offsetWidth || wrap.parentElement?.offsetWidth || 340;
-    const H   = 180;
-    const pad = { t: 18, r: 14, b: 30, l: 48 };
-    const cw  = W - pad.l - pad.r;
-    const ch  = H - pad.t - pad.b;
-
-    const vals = history.map(h => h.value);
-    const lo   = Math.min(...vals) - (Math.max(...vals) - Math.min(...vals)) * 0.12 || 0;
-    const hi   = Math.max(...vals) + (Math.max(...vals) - Math.min(...vals)) * 0.12 || 1;
-    const span = hi - lo || 1;
-
-    const px = i => pad.l + (i / (history.length - 1)) * cw;
-    const py = v => pad.t + ch - ((v - lo) / span) * ch;
-
-    const mk = tag => document.createElementNS(NS, tag);
-    const at = (el, attrs) => { Object.entries(attrs).forEach(([k,v]) => el.setAttribute(k,v)); return el; };
-
-    const svg = at(mk("svg"), { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
-    svg.style.cssText = "display:block;width:100%;height:100%";
-
-    // Dégradé
-    const defs = mk("defs");
-    const grad = at(mk("linearGradient"), { id: "cg", x1:"0", y1:"0", x2:"0", y2:"1" });
-    const s1   = at(mk("stop"), { offset:"0%",   "stop-color":cAccent, "stop-opacity":"0.4" });
-    const s2   = at(mk("stop"), { offset:"100%", "stop-color":cAccent, "stop-opacity":"0.02" });
-    grad.appendChild(s1); grad.appendChild(s2); defs.appendChild(grad); svg.appendChild(defs);
-
-    // Fond
-    svg.appendChild(at(mk("rect"), { x:0, y:0, width:W, height:H, fill:cBg }));
-
-    // Grilles horizontales
-    for (let g = 0; g <= 4; g++) {
-      const v = hi - span * g / 4;
-      const y = (pad.t + ch * g / 4).toFixed(1);
-      svg.appendChild(at(mk("line"), { x1: pad.l, y1: y, x2: W - pad.r, y2: y, stroke:cGrid, "stroke-width":"1" }));
-      const txt = at(mk("text"), { x: pad.l - 5, y: (parseFloat(y) + 4).toFixed(1), "text-anchor":"end", fill:cMuted, "font-size":"10", "font-family":"Inter,sans-serif" });
-      txt.textContent = Math.round(v) + "€";
-      svg.appendChild(txt);
-    }
-
-    // Axe gauche
-    svg.appendChild(at(mk("line"), { x1: pad.l, y1: pad.t, x2: pad.l, y2: pad.t + ch, stroke:cGrid, "stroke-width":"1" }));
-
-    // Aire
-    const pts = history.map((h, i) => `${px(i).toFixed(1)},${py(h.value).toFixed(1)}`).join(" ");
-    const areaD = `M ${px(0).toFixed(1)},${py(vals[0]).toFixed(1)} ` +
-      history.slice(1).map((h,i) => `L ${px(i+1).toFixed(1)},${py(h.value).toFixed(1)}`).join(" ") +
-      ` L ${px(history.length-1).toFixed(1)},${(pad.t+ch).toFixed(1)} L ${px(0).toFixed(1)},${(pad.t+ch).toFixed(1)} Z`;
-    svg.appendChild(at(mk("path"), { d: areaD, fill:"url(#cg)" }));
-
-    // Courbe
-    const line = at(mk("polyline"), { points: pts, fill:"none", stroke:cAccent, "stroke-width":"2.5", "stroke-linejoin":"round", "stroke-linecap":"round" });
-    svg.appendChild(line);
-
-    // Points + dates X
-    const step = Math.max(1, Math.floor(history.length / 5));
-    history.forEach((h, i) => {
-      // Point
-      const dot = at(mk("circle"), { cx: px(i).toFixed(1), cy: py(h.value).toFixed(1), r:"3.5", fill:cAccent, stroke:cBg, "stroke-width":"1.5" });
-      svg.appendChild(dot);
-      // Label X
-      if (i % step === 0 || i === history.length - 1) {
-        const xt = at(mk("text"), { x: px(i).toFixed(1), y: H - 8, "text-anchor":"middle", fill:cMuted, "font-size":"9", "font-family":"Inter,sans-serif" });
-        xt.textContent = h.date.slice(5);
-        svg.appendChild(xt);
-      }
-    });
-
-    // Valeur sur le dernier point
-    const last = history[history.length - 1];
-    const lx = px(history.length - 1);
-    const ly = py(last.value);
-    const balloon = at(mk("rect"), { x: lx - 28, y: ly - 22, width: 56, height: 18, rx: 5, fill:cAccent });
-    svg.appendChild(balloon);
-    const blt = at(mk("text"), { x: lx, y: ly - 9, "text-anchor":"middle", fill:"white", "font-size":"10", "font-weight":"700", "font-family":"Inter,sans-serif" });
-    blt.textContent = last.value + " €";
-    svg.appendChild(blt);
-
-    wrap.appendChild(svg);
+    if (history.length < 2) { wrap.innerHTML = `<div class="acc-empty">La courbe apparaît au deuxième relevé.</div>`; return; }
+    const W = wrap.clientWidth || 350, H = 230, L = 46, R = 12, T = 14, B = 28, t0 = +new Date(history[0].date), t1 = +new Date(history.at(-1).date);
+    const hc = history.filter((h) => h.cost != null), all = history.flatMap((h) => [h.value, h.cost || 0]), top = Math.max(...all) * 1.06, st = [100, 200, 250, 500, 1000, 2000, 5000, 10000].find((k) => top / k <= 5) || 20000, hi = Math.ceil(top / st) * st;
+    const x = (d) => L + (+new Date(d) - t0) / (t1 - t0 || 1) * (W - L - R), y = (v) => T + (1 - v / hi) * (H - T - B);
+    // En escalier : la valeur ne bouge qu'au moment d'un relevé
+    const pts = (l, k) => l.map((h, i) => i ? `H${x(h.date).toFixed(1)} V${y(h[k]).toFixed(1)}` : `M${x(h.date).toFixed(1)} ${y(h[k]).toFixed(1)}`).join(" ");
+    const back = [...hc].reverse().map((h, i, a) => (i ? `H${x(h.date).toFixed(1)} ` : "") + (a[i + 1] ? `V${y(a[i + 1].cost).toFixed(1)}` : "")).join(" ");
+    let g = ""; for (let v = 0; v <= hi; v += st) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="vg"/><text x="${L - 7}" y="${y(v) + 4}" text-anchor="end">${v.toLocaleString("fr-FR")}</text>`;
+    const mo = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]; let mx = "", lastX = -99; const c = new Date(t0); c.setDate(1); c.setMonth(c.getMonth() + 1);
+    for (; +c <= t1; c.setMonth(c.getMonth() + 1)) { const p = x(c); if (p - lastX > 46 && p < W - 20) { mx += `<text x="${p}" y="${H - 8}" text-anchor="middle">${mo[c.getMonth()]}</text>`; lastX = p; } }
+    const z = history.at(-1);
+    wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Valeur et prix payé">${g}${mx}
+      ${hc.length ? `<path d="${pts(hc, "value")} V${y(hc.at(-1).cost).toFixed(1)} ${back} Z" class="va"/><path d="${pts(hc, "cost")}" class="vc"/>` : ""}<path d="${pts(history, "value")}" class="vv"/>
+      ${hc.length ? `<circle cx="${x(hc.at(-1).date)}" cy="${y(hc.at(-1).cost)}" r="4" class="pc"/>` : ""}<circle cx="${x(z.date)}" cy="${y(z.value)}" r="4.5" class="pv0"/>
+      <g class="vt" hidden><line y1="${T}" y2="${H - B}"/><circle r="4.5" class="pv0"/><circle r="4" class="pc"/></g></svg><div class="vtip" hidden></div>`;
+    const tip = wrap.querySelector(".vtip"), gt = wrap.querySelector(".vt");
+    const mv = (e) => { const r = wrap.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * W; let h = history[0]; for (const k of history) if (Math.abs(x(k.date) - px) < Math.abs(x(h.date) - px)) h = k;
+      const X = x(h.date), e2 = (v) => Math.round(v).toLocaleString("fr-FR") + " €"; gt.removeAttribute("hidden"); const [ln, c1, c2] = gt.children; ln.setAttribute("x1", X); ln.setAttribute("x2", X); c1.setAttribute("cx", X); c1.setAttribute("cy", y(h.value)); c2.setAttribute("cx", X); c2.setAttribute("cy", y(h.cost ?? h.value)); c2.style.display = h.cost == null ? "none" : "";
+      tip.hidden = false; tip.innerHTML = `<b>${h.date.split("-").reverse().join("/")}</b><br>Valeur ${e2(h.value)}${h.cost == null ? "" : `<br>Payé ${e2(h.cost)}`}`; tip.style.left = Math.max(0, Math.min(r.width - 128, X / W * r.width - 64)) + "px"; };
+    wrap.onpointermove = wrap.onpointerdown = mv;
   }
-
 
   _bindDetailButtons(box, wine) {
 
@@ -7146,6 +7379,10 @@ class MillesimeCard extends HTMLElement {
     });
 
     // Estimer le prix
+    box.querySelector("#det-rebuy")?.addEventListener("click", async () => {
+      if (this._rebuyOf(wine)) return this._openModal("rebuy");
+      if (await this._callService("rebuy_add", { ...this._rebuyFields(wine), qty: 1 })) this._showToast("success", "Ajouté à votre liste « À racheter »");
+    });
     box.querySelector("#det-price")?.addEventListener("click", async () => {
       const btn   = box.querySelector("#det-price");
       const query = [wine.name, wine.vintage, wine.appellation].filter(Boolean).join(" ");
@@ -7288,6 +7525,7 @@ class MillesimeCard extends HTMLElement {
       // Bouteilles dans leur fenêtre, ou qui l'ont dépassée
       ready: wines.reduce((t, w) => t + (["now", "past"].includes(this._apogeeState(w)) ? n(w) : 0), 0),
       free: Math.max(0, seats - bottles),
+      rebuy: (data.rebuy || []).reduce((a, r) => a + r.qty, 0),
       pending: (data.tasting_log || []).filter((e) => e.pending_review === true).length,
     };
   }
@@ -7339,7 +7577,7 @@ class MillesimeCard extends HTMLElement {
               <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/></svg>
               ${pendingHidden ? `<i class="h2-dot">${c.pending}</i>` : ""}</button>
             <div class="add-menu h2-menu" data-menu-of="more" hidden>
-              ${hidden.map((k) => item(k, HDR_TILES[k].icon, HDR_TILES[k].menu, k === "journal" && c.pending ? `${c.pending} à noter` : "")).join("")}
+              ${hidden.map((k) => item(k, HDR_TILES[k].icon, HDR_TILES[k].menu, k === "journal" && c.pending ? `${c.pending} à noter` : k === "rebuy" && c.rebuy ? c.rebuy : "")).join("")}
               ${item("options", "⚙️", "Options")}
             </div>
           </div>
@@ -7374,6 +7612,7 @@ class MillesimeCard extends HTMLElement {
       case "value":   return this._openModal("history");
       case "ready":   this._somMode = "open"; this._filterTab = "apogee"; return this._openModal("sommelier");
       case "journal": return this._openModal("journal");
+      case "rebuy":   return this._openModal("rebuy");
       case "map":     return this._toggleMap();
       case "bulk":
         if (this._view === "map") this._toggleMap();
@@ -7453,7 +7692,7 @@ class MillesimeCard extends HTMLElement {
           </button>
           <button class="mm-opt-item" id="btn-import">
             <span class="mm-opt-emoji">📥</span>
-            <span class="mm-opt-txt"><b>Importer des données</b><small>Fichier millesime_import_vinotag.csv → ${cellarName}</small></span>
+            <span class="mm-opt-txt"><b>Importer des données</b><small>CellarTracker, Vivino, Excel, CSV ou Vinotag</small></span>
           </button>
           <div class="mm-opt-item mm-opt-static">
             <div class="mm-opt-row">
@@ -7692,16 +7931,7 @@ class MillesimeCard extends HTMLElement {
         if (this._view === "3d") this._render();
       })
     );
-    box.querySelector("#btn-import")?.addEventListener("click", async () => {
-      const ok = await this._confirm(
-        "Importer le fichier millesime_import_vinotag.csv (export Vinotag) ? " +
-        "Les bouteilles seront placées automatiquement dans les emplacements libres " +
-        "et le fichier sera effacé après import."
-      );
-      if (!ok) return;
-      if (await this._callService("import_vinotag", { cellar_id: this._cellarId || undefined }))
-        this._showToast("success", "Import Vinotag effectué ✓");
-    });
+    box.querySelector("#btn-import")?.addEventListener("click", () => this._openModal("import"));
     box.querySelector("#btn-refresh")?.addEventListener("click", async () => {
       const res = await this._confirm(
         "Rafraîchir toutes les fiches ? Les doublons (même nom, millésime, type) seront " +
@@ -8963,66 +9193,6 @@ class MillesimeCard extends HTMLElement {
     return [...set].sort((a, b) => a.localeCompare(b));
   }
 
-  // ── Graphique « Profil de garde » : un segment horizontal par vin ──────────
-  // SVG natif (comme l'historique de valeur) : axe X = années, chaque vin est
-  // un segment [drink_from → drink_until] dans la couleur de son type, nom
-  // tronqué à gauche, ligne verticale dorée « aujourd'hui ». Tap sur une ligne
-  // → fiche du vin. Les vins sans fenêtre n'apparaissent pas.
-  _apogeeChartSVG() {
-    const wines = this._apoFilteredWines()
-      .filter(w => (parseInt(w.drink_from) || 0) && (parseInt(w.drink_until) || 0))
-      .sort((a, b) => (parseInt(a.drink_from) - parseInt(b.drink_from))
-                   || (parseInt(a.drink_until) - parseInt(b.drink_until)));
-    if (!wines.length)
-      return `<div class="apo-chart-empty">${(this._apoColor || this._apoRegion)
-        ? "Aucun vin ne correspond aux filtres choisis."
-        : "Aucune fenêtre d'apogée renseignée — lancez « Compléter les fiches » (⚙️ Options) pour les obtenir."}</div>`;
-    const now = new Date().getFullYear();
-    let minY = Math.min(now, ...wines.map(w => parseInt(w.drink_from)));
-    let maxY = Math.max(now, ...wines.map(w => parseInt(w.drink_until)));
-    minY -= 1; maxY += 1;
-    const span = Math.max(1, maxY - minY);
-    const W = 100;                                   // largeur logique (viewBox %)
-    const NAME_W = 30;                               // colonne des noms (%)
-    const ROW_H = 12, TOP = 16, BOT = 14;
-    const H = TOP + wines.length * ROW_H + BOT;
-    const x = (year) => NAME_W + ((year - minY) / span) * (W - NAME_W - 2);
-    // Graduations : pas adaptatif pour ~5-8 libellés
-    const step = span <= 8 ? 1 : span <= 16 ? 2 : span <= 40 ? 5 : 10;
-    let grid = "";
-    for (let y = Math.ceil(minY / step) * step; y <= maxY; y += step) {
-      grid += `<line x1="${x(y)}" y1="${TOP - 4}" x2="${x(y)}" y2="${H - BOT + 2}" stroke="var(--mm-border)" stroke-width="0.15"/>
-               <text x="${x(y)}" y="${H - 3}" font-size="3.2" fill="var(--mm-muted)" text-anchor="middle">${y}</text>`;
-    }
-    const rows = wines.map((w, i) => {
-      const t = WINE_TYPES[w.type] || WINE_TYPES.red;
-      const y = TOP + i * ROW_H + ROW_H / 2;
-      const x1 = x(parseInt(w.drink_from)), x2 = Math.max(x(parseInt(w.drink_until)), x1 + 0.8);
-      const name = (w.name || "Sans nom") + (w.vintage ? " " + w.vintage : "");
-      const past = this._apogeeState(w) === "past";
-      return `
-        <g class="apo-seg" data-wine="${esc(w.id)}" style="cursor:pointer">
-          <rect x="0" y="${y - ROW_H / 2}" width="${W}" height="${ROW_H}" fill="transparent"/>
-          <text x="${NAME_W - 1.5}" y="${y + 1.2}" font-size="3.4" fill="var(--mm-text)" text-anchor="end" opacity="${past ? 0.45 : 0.9}">
-            ${esc(name.length > 22 ? name.slice(0, 21) + "…" : name)}
-          </text>
-          <line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}"
-                stroke="${t.color}" stroke-width="3" stroke-linecap="round" opacity="${past ? 0.35 : 0.9}"/>
-        </g>`;
-    }).join("");
-    // Ligne « aujourd'hui » au-dessus des segments
-    const todayLine = `
-      <line x1="${x(now)}" y1="${TOP - 6}" x2="${x(now)}" y2="${H - BOT + 2}"
-            stroke="#d8b25c" stroke-width="0.45" stroke-dasharray="1.4 1"/>
-      <text x="${x(now)}" y="${TOP - 8}" font-size="3.2" fill="#d8b25c" text-anchor="middle" font-weight="bold">${now}</text>`;
-    return `
-      <svg class="apo-chart-svg" viewBox="0 0 ${W} ${H}"
-           style="width:100%;height:${Math.max(90, Math.round(H * 3.2))}px" role="img"
-           aria-label="Profil de garde de la cave">
-        ${grid}${rows}${todayLine}
-      </svg>`;
-  }
-
   // Rendu d'une bouteille pour une liste (réutilisé Apogée + Accords)
   // ── Étiquette de vin générée (style « vraie étiquette », sobre) ──
   // Styles inline en em → autonome et scalable (la taille est pilotée par le conteneur).
@@ -9068,74 +9238,88 @@ class MillesimeCard extends HTMLElement {
       </div>`;
   }
 
+  // Onglet Apogée : toutes les bouteilles, chacune avec sa courbe de garde
   _apogeeHTML() {
-    const wines = this._apoFilteredWines();
-    const groups = { now: [], soon: [], keep: [], past: [], none: [] };
-    for (const w of wines) groups[this._apogeeState(w)].push(w);
-    // v7.0.1 : filtres d'affinage — couleur de vin et région (appliqués au
-    // graphique, aux états et au top priorités)
-    const colorOpts = [`<option value="">🍷 Toutes couleurs</option>`]
-      .concat(Object.entries(WINE_TYPES).map(([v, t]) =>
-        `<option value="${v}" ${this._apoColor === v ? "selected" : ""}>${t.emoji} ${t.label}</option>`))
-      .join("");
-    const regionOpts = [`<option value="">📍 Toutes régions</option>`]
-      .concat(this._apoRegionsList().map(r =>
-        `<option value="${esc(r)}" ${this._apoRegion === r ? "selected" : ""}>${esc(r)}</option>`))
-      .join("");
-    const filters = `
-      <div class="apo-filters">
-        <select class="mm-input apo-fsel" id="apo-f-color">${colorOpts}</select>
-        <select class="mm-input apo-fsel" id="apo-f-region">${regionOpts}</select>
-      </div>`;
-    const states = [
-      { k: "now",  emoji: "🟢", label: "À boire maintenant" },
-      { k: "soon", emoji: "🟠", label: "Bientôt / à surveiller" },
-      { k: "keep", emoji: "🔵", label: "À garder" },
-      { k: "past", emoji: "🔴", label: "Apogée dépassée" },
-    ];
-    const btns = states.map(s => {
-      const c = groups[s.k].reduce((a, w) => a + (w.slots || []).length, 0);
-      return `<button class="apo-state" data-apo="${s.k}">
-        <span class="apo-emoji">${s.emoji}</span>
-        <span class="apo-label">${s.label}</span>
-        <span class="apo-count">${c}</span>
-      </button>`;
-    }).join("");
-    const noneCount = groups.none.reduce((a, w) => a + (w.slots || []).length, 0);
-    // Top 10 des priorités (v7.0.1) : les apogées DÉPASSÉES remontent en tête
-    // avec leur année réelle (« avant 2020 » et non un « avant 2026 » générique),
-    // suivies des vins « à boire », fin de fenêtre la plus proche d'abord.
-    const now = new Date().getFullYear();
-    const top = groups.past.concat(groups.now)
-      .filter(w => parseInt(w.drink_until))
-      .sort((a, b) => this._apogeeUrgencySort(a, b)).slice(0, 10);
-    const topHTML = top.length ? `
-      <div class="apo-top">
-        <div class="apo-top-title">🥇 À ouvrir en priorité</div>
-        ${top.map((w, i) => {
-          const until = parseInt(w.drink_until) || 0;
-          const isPast = until && until < now;
-          return `
-          <button class="apo-top-row" data-wine="${esc(w.id)}">
-            <span class="apo-top-rank">${i + 1}</span>
-            <span class="apo-top-name">${esc(w.name || "Sans nom")}${w.vintage ? ` <i>${esc(w.vintage)}</i>` : ""}</span>
-            <span class="apo-top-until ${isPast ? "apo-top-until--past" : ""}">avant ${esc(w.drink_until || "?")}${isPast ? " ⚠️" : ""}</span>
-          </button>`;
-        }).join("")}
-      </div>` : "";
+    const Y = new Date().getFullYear(), wines = this._apoFilteredWines();
+    const nb = (l) => l.reduce((a, w) => a + (w.slots || []).length, 0);
+    const G = { past: [], now: [], soon: [], keep: [], none: [] };
+    wines.forEach((w) => G[this._apogeeState(w)].push(w));
+    const F = (w) => parseInt(w.drink_from) || 0, U = (w) => parseInt(w.drink_until) || 0;
+    for (const k of ["past", "now"]) G[k].sort((x, y) => this._apogeeUrgencySort(x, y));
+    for (const k of ["soon", "keep"]) G[k].sort((x, y) => F(x) - F(y) || U(x) - U(y));
+    const S = { past: ["Dépassés", "Apogée dépassée"], now: ["À boire", "À boire maintenant"], soon: ["Bientôt", "Bientôt prêts"], keep: ["À garder", "À garder"] };
+    const W = 300, BASE = 27;
+    const section = (k) => {
+      const l = G[k];
+      // Échelle propre au groupe : chaque vin y tient en entier
+      let lo = Math.min(Y - 1, ...l.map((w) => F(w) || U(w) - 3 || Y)) - 1, hi = Math.max(Y + 1, ...l.map((w) => U(w) || F(w) + 3 || Y)) + 1;
+      if (k === "past") hi = Y + 1;
+      const X = (y) => (y - lo) / (hi - lo) * W, span = hi - lo, step = span > 24 ? 10 : span > 11 ? 5 : 2, ticks = [];
+      for (let y = Math.ceil(lo / step) * step; y < hi; y += step) if (Math.abs(X(y) - X(Y)) > 34 && X(y + 0.5) > 14 && X(y + 0.5) < W - 14) ticks.push(y);
+      const xn = X(Y + 0.5), pc = (x) => (x / W * 100).toFixed(2) + "%";
+      const rows = l.map((w) => {
+        const t = WINE_TYPES[w.type] || WINE_TYPES.red, f = F(w) || U(w) - 3, u = U(w) || F(w) + 3, n = (w.slots || []).length;
+        const x1 = X(f), x2 = X(u + 1), up = Math.min(14, (x2 - x1) * 0.3), h = 21, m = (a, b, q) => (a + (b - a) * q).toFixed(1);
+        // Montée, plateau, déclin
+        const d = `M${x1.toFixed(1)} ${BASE} C${m(x1, x1 + up, 0.6)} ${BASE} ${m(x1, x1 + up, 0.5)} ${BASE - h} ${(x1 + up).toFixed(1)} ${BASE - h} L${(x2 - up).toFixed(1)} ${BASE - h} C${m(x2 - up, x2, 0.5)} ${BASE - h} ${m(x2 - up, x2, 0.4)} ${BASE} ${x2.toFixed(1)} ${BASE} Z`;
+        const id = "az" + esc(w.id), col = t.color, ago = Y - u;
+        const say = k === "past" ? `${ago} an${ago > 1 ? "s" : ""} de trop` : k === "now" ? (u === Y && U(w) ? "cette année" : U(w) ? `jusqu'en ${u}` : `depuis ${f}`) : `dès ${f}`;
+        return `<div class="az-row az-${k}">
+          <button class="az-main" data-wine="${esc(w.id)}">
+            <span class="az-ico">${this._portraitHTML(w, 24)}</span>
+            <span class="az-txt">
+              <span class="az-l1"><span class="az-name">${esc(w.name || "Sans nom")}${w.vintage ? ` <span class="az-vint">${esc(w.vintage)}</span>` : ""}</span><b class="az-say">${say}</b></span>
+              <span class="az-l2"><em style="color:${inkOf(t)}">${t.label}</em>${w.appellation || w.region ? ` · ${esc(w.appellation || w.region)}` : ""}${n > 1 ? ` · ${n} bouteilles` : ""}</span>
+              <svg class="az-svg" viewBox="0 0 ${W} 31" preserveAspectRatio="none" aria-hidden="true">
+                <defs><clipPath id="${id}"><rect x="${xn.toFixed(1)}" y="0" width="${W}" height="31"/></clipPath></defs>
+                <line x1="0" x2="${W}" y1="${BASE}" y2="${BASE}" class="az-base"/>
+                <path d="${d}" fill="${col}" opacity="0.3"/>${k === "past" ? "" : `<path d="${d}" fill="${col}" opacity="0.95" clip-path="url(#${id})"/>`}
+                <path d="${d}" fill="none" stroke="${col}" stroke-width="1.4" vector-effect="non-scaling-stroke"/>
+                <line x1="${xn.toFixed(1)}" x2="${xn.toFixed(1)}" y1="1" y2="${BASE + 3}" class="az-today" vector-effect="non-scaling-stroke"/>
+              </svg>
+            </span></button>
+          <button class="az-pin" data-loc="${esc(w.id)}" title="Localiser dans la cave" aria-label="Localiser ${esc(w.name || "ce vin")} dans la cave"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+        </div>`;
+      }).join("");
+      const b = nb(l);
+      return `<section class="az-sec"><div class="az-head"><h4>${S[k][1]}<span>${l.length} vin${l.length > 1 ? "s" : ""}${b !== l.length ? `, ${b} bouteilles` : ""}</span></h4>
+        <div class="az-axis"><div>${ticks.map((y) => `<i style="left:${pc(X(y + 0.5))}">${y}</i>`).join("")}<i class="az-y" style="left:${pc(xn)}">${Y}</i></div></div></div>${rows}</section>`;
+    };
+    const sel = this._apoSel && G[this._apoSel].length ? this._apoSel : "", keys = Object.keys(S).filter((k) => G[k].length);
+    const opt = (v, l, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(l)}</option>`;
     return `
-      ${filters}
-      <details class="apo-chart" id="apo-chart" ${(this._apoChartOpen ??= (() => { try { return localStorage.getItem("millesime-apo-chart") === "1"; } catch (e) { return false; } })()) ? "open" : ""}>
-        <summary class="apo-chart-summary">📈 Profil de garde de la cave</summary>
-        <div class="apo-chart-body">${this._apogeeChartSVG()}
-          <div class="apo-chart-legend">Un trait par vin, de l'ouverture à la fin de sa fenêtre d'apogée · ligne dorée = aujourd'hui · touchez un vin pour ouvrir sa fiche</div>
-        </div>
-      </details>
-      ${topHTML}
-      <div class="apo-hint">Cliquez un état pour voir les bouteilles, puis une bouteille pour la localiser dans la cave.</div>
-      <div class="apo-states">${btns}</div>
-      ${noneCount ? `<div class="apo-none-note">${noneCount} bouteille${noneCount > 1 ? "s" : ""} sans dates d'apogée renseignées.</div>` : ""}
-      <div class="apo-list" id="apo-list"></div>`;
+      <div class="az-tiles">${Object.keys(S).map((k) => `<button class="az-tile az-t-${k}" data-sel="${k}" aria-pressed="${sel === k}" ${G[k].length ? "" : "disabled"}><b>${nb(G[k])}</b><span>${S[k][0]}</span></button>`).join("")}</div>
+      <div class="apo-filters">
+        <select class="mm-input apo-fsel" id="apo-f-color" aria-label="Couleur">${opt("", "Toutes couleurs", false)}${Object.entries(WINE_TYPES).map(([v, t]) => opt(v, t.label, this._apoColor === v)).join("")}</select>
+        <select class="mm-input apo-fsel" id="apo-f-region" aria-label="Région">${opt("", "Toutes régions", false)}${this._apoRegionsList().map((r) => opt(r, r, this._apoRegion === r)).join("")}</select>
+      </div>
+      ${keys.length || G.none.length ? keys.filter((k) => !sel || k === sel).map(section).join("")
+        : `<div class="acc-empty">${this._apoColor || this._apoRegion ? "Aucun vin ne correspond aux filtres." : "Aucune date d'apogée renseignée. Lancez « Compléter les fiches » dans les options."}</div>`}
+      ${G.none.length && !sel ? `<section class="az-sec"><div class="az-head"><h4>Sans dates<span>${G.none.length} vin${G.none.length > 1 ? "s" : ""}${nb(G.none) !== G.none.length ? `, ${nb(G.none)} bouteilles` : ""}</span></h4></div>${G.none.map((w) => {
+        const t = WINE_TYPES[w.type] || WINE_TYPES.red, n = (w.slots || []).length;
+        return `<div class="az-row"><button class="az-main" data-wine="${esc(w.id)}"><span class="az-ico">${this._portraitHTML(w, 24)}</span>
+          <span class="az-txt az-txt--mid"><span class="az-l1"><span class="az-name">${esc(w.name || "Sans nom")}${w.vintage ? ` <span class="az-vint">${esc(w.vintage)}</span>` : ""}</span></span><span class="az-l2"><em style="color:${inkOf(t)}">${t.label}</em>${w.appellation || w.region ? ` · ${esc(w.appellation || w.region)}` : ""}${n > 1 ? ` · ${n} bouteilles` : ""}</span><span class="az-l2">Apogée à compléter</span></span></button>
+          <button class="az-pin" data-loc="${esc(w.id)}" aria-label="Localiser ${esc(w.name || "ce vin")} dans la cave"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="6.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button></div>`; }).join("")}</section>` : ""}`;
+  }
+
+  // Service (v8.0.2) : température et carafe, déduites de la couleur, de l'âge et des tanins.
+  // Calculé sur place : aucun appel à l'IA.
+  _serveOf(w) {
+    const tan = parseInt((String(w.structure_profile || "").match(/Tanins:(\d+)/) || [])[1]) || 0, v = parseInt(w.vintage) || 0, age = v ? new Date().getFullYear() - v : 0;
+    if (w.type === "sparkling") return { temp: "6 à 8 °C", air: "Pas de carafe", tip: "Au frais debout 3 h avant." };
+    if (w.type === "rose") return { temp: "8 à 10 °C", air: "Pas de carafe", tip: "Sortir du réfrigérateur 10 min avant." };
+    if (w.type === "dessert") return { temp: "8 à 10 °C", air: "Pas de carafe", tip: "Se garde quelques jours ouvert, au frais." };
+    if (w.type === "white") return { temp: age > 5 ? "11 à 13 °C" : "9 à 11 °C", air: age > 5 ? "Ouvrir 20 min avant" : "Pas de carafe", tip: "Trop froid, il perd ses arômes." };
+    if (age > 20) return { temp: "16 à 17 °C", air: "Ouvrir juste avant", tip: "Vin âgé : à laisser debout la veille, puis à verser doucement." };
+    if (tan >= 65) return { temp: "16 à 18 °C", air: age && age > 10 ? "Carafe 30 min" : "Carafe 1 à 2 h", tip: "Tanins marqués : l'air les assouplit." };
+    return { temp: "14 à 16 °C", air: "Ouvrir 30 min avant", tip: "Souple : une carafe n'est pas utile." };
+  }
+  _serveHTML(w) {
+    const s = this._serveOf(w);
+    return `<div class="sv">
+      <div class="sv-i"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M9 13.6V5a3 3 0 0 1 6 0v8.6a4.6 4.6 0 1 1-6 0Z"/><path d="M12 9v7.2"/><circle cx="12" cy="17.2" r="1.7" fill="currentColor" stroke="none"/></svg><span><small>Servir à</small><b>${esc(s.temp)}</b></span></div>
+      <div class="sv-i"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M9.6 2.8h4.8M10.4 2.8v6.4c0 2.3-5.9 4.3-5.9 8.6 0 2 1.4 3.4 3.4 3.4h8.2c2 0 3.4-1.4 3.4-3.4 0-4.3-5.9-6.3-5.9-8.6V2.8"/><path d="M5.6 15.4c2.2-1 4.2.8 6.4 0s4.2-1 6.4 0"/></svg><span><small>Aérer</small><b>${esc(s.air)}</b></span></div>
+      ${s.tip ? `<p>${esc(s.tip)}</p>` : ""}</div>`;
   }
 
   // ── ACCORDS : score d'une bouteille pour un plat donné ──
@@ -9286,10 +9470,9 @@ class MillesimeCard extends HTMLElement {
   }
 
   _bindApogee(box) {
-    const list = box.querySelector("#apo-list");
     const wines = this._apoFilteredWines();
     // v7.0.1 : filtres couleur / région → on reconstruit le panneau entier
-    // (graphique, compteurs, top priorités) avec le filtre appliqué
+    // (compteurs et listes) avec le filtre appliqué
     const rebind = () => {
       const panel = box.querySelector('[data-panel="apogee"]');
       if (!panel) return;
@@ -9304,44 +9487,13 @@ class MillesimeCard extends HTMLElement {
       this._apoRegion = e.target.value || "";
       rebind();
     });
-    // Dépliant du profil de garde : état mémorisé pour survivre aux re-rendus
-    const chart = box.querySelector("#apo-chart");
-    chart?.addEventListener("toggle", () => {
-      this._apoChartOpen = chart.open;
-      try { localStorage.setItem("millesime-apo-chart", chart.open ? "1" : "0"); } catch (e) {}
-    });
-    // Tap sur un segment du graphique → fiche du vin
-    box.querySelectorAll(".apo-seg[data-wine]").forEach((seg) =>
-      seg.addEventListener("click", () => {
-        const w = wines.find(x => x.id === seg.dataset.wine);
-        if (w) this._openModal("detail", { wine: w });
-      })
-    );
-    // Top 10 : tap → localisation dans la cave (comme les listes d'état)
-    box.querySelectorAll(".apo-top-row[data-wine]").forEach((row) =>
-      row.addEventListener("click", () => {
-        const w = wines.find(x => x.id === row.dataset.wine);
-        if (w) this._locateBottle(w);
-      })
-    );
-    box.querySelectorAll(".apo-state").forEach((b) =>
-      b.addEventListener("click", () => {
-        box.querySelectorAll(".apo-state").forEach(x => x.classList.toggle("active", x === b));
-        const k = b.dataset.apo;
-        const items = wines.filter(w => this._apogeeState(w) === k)
-          .sort((a, c) => (parseInt(a.drink_until) || 9999) - (parseInt(c.drink_until) || 9999));
-        if (!list) return;
-        list.innerHTML = items.length
-          ? `<div class="vlist">${items.map(w => this._miniWineRow(w)).join("")}</div>`
-          : `<div class="acc-empty">Aucune bouteille dans cet état.</div>`;
-        list.querySelectorAll(".ap-wine[data-wine]").forEach((row) =>
-          row.addEventListener("click", () => {
-            const w = wines.find(x => x.id === row.dataset.wine);
-            if (w) this._locateBottle(w);
-          })
-        );
-      })
-    );
+    box.querySelectorAll("[data-sel]").forEach((b) => b.addEventListener("click", () => {
+      this._apoSel = this._apoSel === b.dataset.sel ? "" : b.dataset.sel; rebind();
+    }));
+    this._fillPortraits(box.querySelector('[data-panel="apogee"]') || box);
+    const byId = (id) => wines.find((x) => x.id === id);
+    box.querySelectorAll(".az-main").forEach((r) => r.addEventListener("click", () => this._openModal("detail", { wine: byId(r.dataset.wine) })));
+    box.querySelectorAll(".az-pin").forEach((r) => r.addEventListener("click", () => this._locateBottle(byId(r.dataset.loc))));
   }
 
   // ── « Envie de… » (v7.0.1) ──────────────────────────────────────────────────
@@ -10879,7 +11031,7 @@ class MillesimeCard extends HTMLElement {
           // Lisse avant décorative sous la tôle
           const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, plankW - 0.2, 10), ironMat);
           rail.rotation.z = Math.PI / 2;
-          rail.position.set(0, shelfY - 0.17, 1.92);
+          rail.position.set(0, shelfY - 0.17, PLANK_DZ / 2 - 0.08);
           if (SHADOWS_3D_PCF) rail.castShadow = true;
           scene.add(rail);
         }
@@ -10896,7 +11048,7 @@ class MillesimeCard extends HTMLElement {
              new THREE.MeshStandardMaterial({ map: mkPlaqueTex(lblTxt, st.accent, pw, ph), roughness: 0.6, metalness: 0 }),
              plaqueEdge]
           );
-          plaque.position.set(0, shelfY - 0.245, 2.02);
+          plaque.position.set(0, shelfY - 0.245, PLANK_DZ / 2 + 0.02);
           scene.add(plaque);
           if (slides && slides.cur) { plaque.userData = { shelfKey: slides.cur }; slides.parts.push(plaque); }
         }
@@ -11338,7 +11490,7 @@ class MillesimeCard extends HTMLElement {
           // Bulle rattachée à SON casier : sous le bord avant de sa dernière étagère.
           // En mode "both", on la descend un peu plus pour passer sous la plaque.
           const bubbleY = yBot - (this._labelMode === "both" ? 0.50 : 0.32);
-          const pb = toPx(0, bubbleY, 2.06);
+          const pb = toPx(0, bubbleY, (Math.max(1, rack.depth || 1) > 1 ? 7.4 : 4) / 2 + 0.06);
           const badge = document.createElement("div");
           badge.className = "t3-badge";
           badge.style.left = pb.x + "px";
@@ -13215,28 +13367,78 @@ button.gs-item { cursor:pointer; }
 .occ-btn:hover { border-color:var(--mm-accent); }
 .occ-btn.active { background:var(--mm-accent); color:#fff; border-color:var(--mm-accent); }
 /* Apogée */
-/* Profil de garde (v7) : dépliant + graphique en segments */
-.apo-chart { border:1px solid var(--mm-border); border-radius:10px; background:var(--mm-bg2); margin-bottom:10px; overflow:hidden; }
-.apo-chart-summary { cursor:pointer; padding:10px 12px; font-weight:600; color:var(--mm-text); font-size:0.9em; list-style:none; user-select:none; }
-.apo-chart-summary::-webkit-details-marker { display:none; }
-.apo-chart-summary::before { content:"▸ "; color:#d8b25c; transition:transform 0.15s; display:inline-block; }
-.apo-chart[open] .apo-chart-summary::before { transform:rotate(90deg); }
-.apo-chart-body { padding:4px 8px 10px; max-height:420px; overflow-y:auto; -webkit-overflow-scrolling:touch; }
-.apo-chart-svg { display:block; }
-.apo-chart-legend { font-size:0.68em; color:var(--mm-muted); margin-top:6px; line-height:1.4; text-align:center; }
-.apo-chart-empty { padding:14px; color:var(--mm-muted); font-size:0.8em; text-align:center; }
-.apo-seg:hover line, .apo-seg:active line { opacity:1 !important; }
-/* Top 10 des priorités */
-.apo-top { border:1px solid var(--mm-border); border-radius:10px; background:var(--mm-bg2); margin-bottom:10px; padding:8px 10px 6px; }
-.apo-top-title { font-weight:700; color:#d8b25c; font-size:0.86em; margin-bottom:5px; }
-.apo-top-row { display:grid; grid-template-columns:22px 1fr auto; align-items:center; gap:7px; width:100%; padding:6px 4px; background:none; border:none; border-top:1px solid var(--mm-border); color:var(--mm-text); font-size:0.84em; cursor:pointer; text-align:left; }
-.apo-top-row:first-of-type { border-top:none; }
-.apo-top-row:hover { background:var(--mm-bg1); }
-.apo-top-rank { color:var(--mm-muted); font-weight:700; }
-.apo-top-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.apo-top-name i { color:var(--mm-muted); font-style:normal; }
-.apo-top-until { color:var(--mm-red); font-weight:600; white-space:nowrap; font-size:0.88em; }
-.apo-hint, .acc-hint { font-size:0.82em; color:var(--mm-muted); margin-bottom:12px; line-height:1.4; }
+/* Apogée : une courbe de garde par vin */
+.az-tiles { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:10px; }
+.az-tile { min-width:0; padding:9px 2px 8px; border:1px solid var(--mm-border); border-radius:10px; background:var(--mm-bg2); color:var(--mm-text); cursor:pointer; font:inherit; text-align:center; }
+.az-tile b { display:block; font-family:var(--font-serif); font-size:1.5em; line-height:1.1; font-weight:600; }
+.az-tile span { display:block; margin-top:3px; font-size:0.76em; color:var(--mm-muted); white-space:nowrap; }
+.az-t-past b { color:var(--mm-red); } .az-t-now b { color:var(--brass-ink); }
+.az-tile[aria-pressed=true] { background:#7B1D2E; border-color:#7B1D2E; }
+.az-tile[aria-pressed=true] b, .az-tile[aria-pressed=true] span { color:#fff; }
+.az-tile:disabled { opacity:0.45; cursor:default; }
+.az-sec { margin:0 -20px; padding:0 0 14px; }
+.az-head { position:sticky; top:-16px; z-index:3; padding:14px 20px 5px; background:var(--mm-bg1); border-bottom:1px solid var(--mm-border); }
+.az-head h4 { display:flex; align-items:baseline; justify-content:space-between; margin:0 0 5px; font-family:var(--font-serif); font-size:1.14em; font-weight:600; color:var(--mm-text); }
+.az-head h4 span { font-family:var(--font-sans); font-size:0.72em; font-weight:400; color:var(--mm-muted); }
+.az-axis { padding:0 40px 0 50px; }
+.az-axis div { position:relative; height:1.25em; font-size:0.76em; }
+.az-axis i { position:absolute; transform:translateX(-50%); font-style:normal; color:var(--mm-muted); font-variant-numeric:tabular-nums; }
+.az-axis .az-y { color:var(--brass-ink); font-weight:700; }
+.az-row { display:grid; grid-template-columns:1fr 44px; align-items:center; padding:0 16px 0 20px; border-bottom:1px solid var(--mm-border); }
+.az-main { min-width:0; display:grid; grid-template-columns:50px 1fr; align-items:end; padding:10px 0 0; border:0; background:none; color:var(--mm-text); font:inherit; text-align:left; cursor:pointer; }
+.az-ico { align-self:end; width:38px; height:90px; overflow:hidden; display:flex; align-items:flex-end; justify-content:center; border-radius:18px 18px 0 0; background:linear-gradient(180deg, rgba(222,196,130,0.10), rgba(222,196,130,0.42)); }
+.az-ico img { display:block; flex:none; height:100px; width:auto; margin-bottom:-2px; }
+.az-txt--mid { align-self:center; }
+.az-txt { min-width:0; display:block; padding-bottom:8px; }
+.az-l1 { display:flex; align-items:baseline; gap:6px; font-size:0.97em; }
+.az-name { min-width:0; overflow-wrap:break-word; line-height:1.25; font-weight:600; }
+.az-vint { color:var(--mm-muted); font-weight:400; } .az-say { margin-left:auto; padding-left:6px; white-space:nowrap; font-size:0.84em; font-weight:600; color:var(--mm-text); }
+.az-past .az-say { color:var(--mm-red); } .az-now .az-say { color:var(--brass-ink); }
+.az-l2 { display:block; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:0.8em; color:var(--mm-muted); }
+.az-l2 em { font-style:normal; font-weight:600; }
+.az-svg { display:block; width:100%; height:31px; margin-top:5px; overflow:visible; }
+.az-base { stroke:var(--mm-border); stroke-width:1; } .az-today { stroke:#C9A84C; stroke-width:2; }
+.az-pin { width:44px; height:52px; display:flex; align-items:center; justify-content:flex-end; border:0; background:none; color:var(--mm-muted); cursor:pointer; }
+.az-pin:hover { color:var(--brass-ink); }
+.az-tile:focus-visible, .az-main:focus-visible, .az-pin:focus-visible { outline:2px solid #C9A84C; outline-offset:-2px; }
+/* À racheter */
+.rb-ico { flex:none; display:flex; align-items:flex-end; justify-content:center; width:36px; } .rb-ico img { display:block; height:100%; width:auto; } .rb-ico span, .az-ico span { display:flex; align-items:flex-end; }
+.rb-ask { display:flex; gap:16px; align-items:center; margin-bottom:16px; } .rb-ask .rb-ico { width:58px; } .rb-ask b { display:block; font-family:var(--font-serif); font-size:1.3em; line-height:1.2; font-weight:600; color:var(--mm-text); } .rb-ask i { display:block; font-style:normal; color:var(--mm-muted); } .rb-ask em { display:block; margin-top:4px; font-style:normal; font-size:0.9em; } .rb-ask p { margin:8px 0 0; font-size:0.92em; line-height:1.45; color:var(--mm-text); }
+.rb-q { display:flex; align-items:center; justify-content:space-between; padding-top:14px; border-top:1px solid var(--mm-border); color:var(--mm-text); }
+.rb-step { display:inline-flex; align-items:center; border:1px solid var(--mm-border); border-radius:10px; background:var(--mm-bg2); } .rb-step button { width:44px; height:42px; border:0; background:none; color:var(--mm-text); font-size:1.35em; line-height:1; cursor:pointer; } .rb-step button:disabled { opacity:0.3; } .rb-step b { min-width:22px; text-align:center; color:var(--mm-text); font-variant-numeric:tabular-nums; }
+.rb-sum { display:flex; align-items:baseline; justify-content:space-between; padding-bottom:10px; border-bottom:1px solid var(--mm-border); color:var(--mm-text); } .rb-sum b { font-family:var(--font-serif); font-size:1.4em; font-weight:600; } .rb-sum span { color:var(--mm-muted); }
+.rb-row { display:flex; gap:12px; padding:12px 0; border-bottom:1px solid var(--mm-border); } .rb-t { min-width:0; flex:1; display:block; } .rb-t b { display:block; line-height:1.25; font-weight:600; color:var(--mm-text); overflow-wrap:break-word; } .rb-t > span { display:block; margin-top:2px; font-size:0.84em; color:var(--mm-muted); } .rb-t em { font-style:normal; font-weight:600; }
+.rb-a { display:flex; align-items:center; gap:8px; margin-top:9px; } .rb-ok { flex:1; min-height:44px; border:0; border-radius:10px; background:#7B1D2E; color:#fff; font:inherit; font-weight:600; cursor:pointer; } .rb-x { width:44px; height:44px; border:0; background:none; color:var(--mm-muted); font-size:1.05em; cursor:pointer; }
+.rb-send { padding-top:16px; color:var(--mm-text); } .rb-todo { display:grid; grid-template-columns:1fr auto; gap:8px; margin-top:9px; } .rb-wide { width:100%; min-height:44px; margin-top:9px; }
+.sv + .rb-in { margin-top:-2px; } .rb-in { display:flex; align-items:center; gap:10px; width:100%; min-height:44px; margin:0 0 12px; padding:0 13px; border:1px solid var(--mm-border); border-radius:10px; background:var(--mm-bg2); color:var(--mm-text); font:inherit; font-size:0.93em; text-align:left; cursor:pointer; } .rb-in b { margin-left:auto; color:var(--brass-ink); font-weight:600; }
+/* Import */
+.im-drop { position:relative; display:block; padding:24px 16px; border:2px dashed #C9A84C; border-radius:14px; background:rgba(201,168,76,0.08); text-align:center; cursor:pointer; color:var(--mm-text); } .im-drop input { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; font-size:0; } .im-drop b { display:block; font-family:var(--font-serif); font-size:1.35em; font-weight:600; } .im-drop span { font-size:0.88em; color:var(--mm-muted); } .im-drop:focus-within { outline:2px solid #C9A84C; outline-offset:2px; }
+#im-err:not(:empty) { margin-top:10px; padding:10px 12px; border-radius:10px; background:rgba(178,58,72,0.18); color:var(--mm-text); }
+.im-h { display:flex; align-items:baseline; justify-content:space-between; margin:20px 0 8px; font-family:var(--font-serif); font-size:1.12em; font-weight:600; color:var(--mm-text); } .im-lk { min-height:36px; border:0; background:none; color:var(--brass-ink); font:600 0.8em var(--font-sans); cursor:pointer; }
+.im-how { border-bottom:1px solid var(--mm-border); color:var(--mm-text); } .im-how summary { min-height:46px; display:flex; align-items:center; justify-content:space-between; cursor:pointer; list-style:none; } .im-how summary::-webkit-details-marker { display:none; } .im-how summary::after { content:""; width:8px; height:8px; margin-right:5px; border-right:2px solid var(--mm-muted); border-bottom:2px solid var(--mm-muted); transform:rotate(45deg); } .im-how[open] summary::after { transform:rotate(-135deg); } .im-how ol { margin:0 0 12px; padding-left:20px; color:var(--mm-muted); font-size:0.92em; line-height:1.5; }
+.im-n { margin:14px 0 0; font-size:0.88em; line-height:1.45; color:var(--mm-muted); } .im-w { margin:8px 0; padding:9px 12px; border-radius:10px; background:rgba(201,168,76,0.12); font-size:0.88em; line-height:1.45; color:var(--mm-text); }
+.im-top { display:flex; align-items:baseline; justify-content:space-between; padding-bottom:8px; border-bottom:1px solid var(--mm-border); } .im-top b { font-family:var(--font-serif); font-size:1.4em; font-weight:600; color:var(--mm-text); } .im-top span { color:var(--mm-muted); font-size:0.93em; }
+.im-map { padding-bottom:12px; } .im-map label { display:grid; grid-template-columns:1fr 1.1fr; align-items:center; gap:10px; margin-bottom:7px; font-size:0.9em; }
+.im-seg { display:grid; grid-template-columns:1fr 1fr; gap:8px; } .im-seg button { padding:11px 12px; border:1px solid var(--mm-border); border-radius:11px; background:var(--mm-bg2); color:var(--mm-text); font:inherit; text-align:left; cursor:pointer; } .im-seg button[aria-pressed=true] { border-color:#C9A84C; box-shadow:inset 0 0 0 1px #C9A84C; } .im-seg button:disabled { opacity:0.45; } .im-seg b { display:block; font-size:0.95em; } .im-seg span { display:block; margin-top:2px; font-size:0.8em; line-height:1.35; color:var(--mm-muted); }
+.im-row { padding:8px 0; border-bottom:1px solid var(--mm-border); content-visibility:auto; contain-intrinsic-size:auto 78px; } .im-row label { display:flex; align-items:center; gap:10px; cursor:pointer; } .im-row input { flex:none; width:22px; height:22px; accent-color:#7B1D2E; } .im-row strong { flex:none; color:var(--mm-text); font-weight:600; } .im-row.off .rb-t, .im-row.off .rb-ico, .im-row.off strong { opacity:0.5; } .im-row > select { margin:6px 0 2px 32px; width:calc(100% - 32px); }
+.im-done { padding:14px 0 6px; text-align:center; } .im-done b { display:block; font-family:var(--font-serif); font-size:1.5em; font-weight:600; color:var(--mm-text); } .im-done span { color:var(--mm-muted); }
+.vl-note { margin:4px 0 10px; font-size:0.86em; line-height:1.45; color:var(--mm-muted); }
+.vt[hidden] { display:none; } .mm-btn-primary:disabled { opacity:0.45; cursor:default; transform:none; }
+/* Service */
+.sv { display:grid; grid-template-columns:1fr 1fr; margin:0 0 12px; border:1px solid rgba(201,168,76,0.45); border-radius:10px; background:rgba(201,168,76,0.08); color:var(--mm-text); overflow:hidden; }
+.sv-i { display:flex; align-items:center; gap:9px; padding:11px 10px; } .sv-i + .sv-i { border-left:1px solid rgba(201,168,76,0.3); }
+.sv-i svg { flex-shrink:0; color:var(--brass-ink); } .sv-i small { display:block; font-size:0.74em; color:var(--mm-muted); } .sv-i b { display:block; font-size:0.98em; line-height:1.2; }
+.sv p { grid-column:1/-1; margin:0; padding:8px 12px 9px; border-top:1px solid rgba(201,168,76,0.3); font-size:0.85em; line-height:1.4; color:var(--mm-muted); }
+.pv { font-style:normal; font-size:0.86em; font-weight:600; } .pv--up { color:#2E9E6B; } .pv--down { color:var(--mm-red); }
+/* Valeur */
+.vl-top { display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:12px; } .vl-top small { display:block; font-size:0.82em; color:var(--mm-muted); }
+.vl-top b { font-family:var(--font-serif); font-size:1.9em; line-height:1.15; font-weight:600; color:var(--mm-text); } .vl-gain { text-align:right; } .vl-gain b { font-size:1.3em; color:#2E9E6B; } .vl-gain i { font-style:normal; margin-left:6px; font-size:0.9em; color:#2E9E6B; } .vl-gain--down b, .vl-gain--down i { color:var(--mm-red); }
+.vl-leg { display:flex; gap:18px; font-size:0.84em; color:var(--mm-text); } .vl-leg i { display:inline-block; width:16px; height:3px; border-radius:2px; margin-right:6px; vertical-align:middle; background:#B23A48; } .vl-leg .k2 { background:none; border-top:3px dashed #C9A84C; height:0; }
+.vl-chart { position:relative; margin-top:6px; touch-action:pan-y; } .vl-chart svg { display:block; overflow:visible; } .vl-chart text { font-size:11px; fill:var(--mm-muted); font-family:var(--font-sans); }
+.vg { stroke:var(--mm-border); } .va { fill:#2E9E6B; opacity:0.16; } .vv { fill:none; stroke:#B23A48; stroke-width:2.5; stroke-linejoin:round; } .vc { fill:none; stroke:#C9A84C; stroke-width:2; stroke-dasharray:5 4; } .pv0 { fill:#B23A48; } .pc { fill:#C9A84C; } .vt line { stroke:var(--mm-muted); stroke-dasharray:2 3; }
+.vtip { position:absolute; top:4px; width:128px; padding:7px 9px; border-radius:8px; background:var(--mm-bg1); border:1px solid var(--mm-border); color:var(--mm-text); font-size:0.78em; line-height:1.45; pointer-events:none; box-shadow:0 4px 14px rgba(0,0,0,0.25); }
+.vtip[hidden] { display:none; } .vl-cost { margin-left:auto; padding-right:10px; font-size:0.86em; color:var(--mm-muted); }
+.acc-hint { font-size:0.82em; color:var(--mm-muted); margin-bottom:12px; line-height:1.4; }
 /* Grand écran uniquement (le mobile garde ses tailles d'origine, non testées) :
    textes explicatifs des popups un peu plus lisibles, largeurs non figées. */
 @media (min-width: 800px) {
@@ -13244,7 +13446,7 @@ button.gs-item { cursor:pointer; }
      système) → boutons/champs plus petits que le texte voisin. Reset à spécificité
      NULLE (:where) : toute taille explicite posée par une classe garde la priorité. */
   :where(.mm-overlay) :where(button, input, select, textarea) { font-family:inherit; font-size:inherit; }
-  .mm-overlay .acc-hint, .mm-overlay .apo-hint, .mm-overlay .occ-hint { font-size:0.92em; line-height:1.45; }
+  .mm-overlay .acc-hint, .mm-overlay .occ-hint { font-size:0.92em; line-height:1.45; }
   .mm-overlay .mm-hint { font-size:0.9em; line-height:1.45; }
   .mm-overlay .mm-photo-hint { font-size:0.9em; }
   .mm-box      { width:clamp(34rem, 60vw, 60rem); max-width:none; }
@@ -13252,19 +13454,8 @@ button.gs-item { cursor:pointer; }
   /* Étiquette générée sur la fiche : suit la police de la modale (px figés sur mobile) */
   .mm-detail-label { font-size:0.79em; max-width:11.8em; }
 }
-.apo-states { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-.apo-state {
-  display:flex; align-items:center; gap:8px; padding:12px 10px;
-  border-radius:10px; border:1px solid var(--mm-border); background:var(--mm-bg2);
-  color:var(--mm-text); font-size:0.86em; cursor:pointer; transition:all 0.13s; text-align:left;
-}
-.apo-state:hover { border-color:var(--mm-accent); }
-.apo-state.active { background:var(--mm-accent); color:#fff; border-color:var(--mm-accent); }
-.apo-emoji { font-size:1.1em; }
-.apo-label { flex:1; font-weight:600; line-height:1.2; }
-.apo-count { font-weight:700; font-variant-numeric:tabular-nums; min-width:1.5em; text-align:right; }
-.apo-none-note, .acc-approx { font-size:0.76em; color:var(--mm-muted); font-style:italic; margin-top:10px; }
-.apo-list, .acc-list { margin-top:6px; }
+.acc-approx { font-size:0.76em; color:var(--mm-muted); font-style:italic; margin-top:10px; }
+.acc-list { margin-top:6px; }
 .ap-wine { cursor:pointer; }
 /* Accords */
 .acc-selects { display:flex; flex-direction:column; gap:8px; }
@@ -13445,7 +13636,6 @@ select.mm-pick:focus { border-color:var(--mm-red); }
 .envie-chip:hover { border-color:#7B1D2E; color:var(--mm-text); }
 .envie-chip.active { background:#7B1D2E; border-color:#7B1D2E; color:#fff; }
 .apo-fsel { flex:1; min-width:0; }
-.apo-top-until--past { color:#e05a5a; font-weight:700; }
 /* Envie de… (v7.0.1) */
 .envie-chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
 .envie-color { margin-bottom:12px; }

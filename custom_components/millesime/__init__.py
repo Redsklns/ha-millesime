@@ -42,7 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN    = "millesime"
 PLATFORMS = ["sensor"]
 DATA_FILE = "millesime_data.json"
-VERSION   = "8.0.1"
+VERSION   = "8.0.2"
 _SAVE_LOCK = threading.Lock()
 
 OFF_UA       = f"Millesime-HA/{VERSION} (github.com/Redsklns/ha-millesime)"
@@ -528,8 +528,8 @@ def _store_photo(hass: HomeAssistant, data_url: str) -> str | None:
 
 
 def _photo_holders(data: dict):
-    """Toutes les fiches qui portent une photo : vins, dégustations, sorties."""
-    for key in ("wines", "tasting_log", "exit_log"):
+    """Toutes les fiches qui portent une photo : vins, dégustations, sorties, liste d'achats."""
+    for key in ("wines", "tasting_log", "exit_log", "rebuy"):
         for item in data.get(key) or []:
             if isinstance(item, dict):
                 yield item
@@ -892,7 +892,33 @@ _WINE_FIELDS = (
     "grapes",                          # v7.1.9 : cépages (liste séparée par virgules)
     "provenance_type", "provenance",   # v7.5.0 : d'où vient la bouteille
     "alcohol",                         # v8.0.0 : degré d'alcool (% vol)
+    "price_paid",                      # v8.0.2 : prix payé par bouteille, distinct de la valeur
 )
+
+
+def _paid(value) -> float:
+    """Prix d'achat en euros, au centime ; 0 = non renseigné."""
+    p = _safe_float(value)
+    return round(p, 2) if 0 < p < 1_000_000 else 0.0
+
+
+# Liste « À racheter » (v8.0.2) : ce qu'il faut garder d'un vin sorti de la cave
+# pour le reconnaître chez le caviste et le remettre en cave sans rien ressaisir
+_REBUY_FIELDS = (
+    "wine_id", "name", "vintage", "type", "shape", "producer", "appellation",
+    "region", "country", "grapes", "size", "price", "price_paid", "alcohol",
+    "provenance_type", "provenance", "food_pairing", "tasting_notes",
+    "vivino_rating", "image_url",
+)
+_WINE_TYPE_KEYS = ("red", "white", "rose", "sparkling", "dessert")
+IMPORT_RACK = "À ranger"
+
+
+def _qty(value, default: int = 1, top: int = 999) -> int:
+    try:
+        return max(1, min(top, int(float(value))))
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _update_wine_fields(d: dict, w: dict, values: dict) -> None:
@@ -907,6 +933,8 @@ def _update_wine_fields(d: dict, w: dict, values: dict) -> None:
             v = _canonical_region(d, v)
         elif k == "alcohol":
             v = _alcohol(v)
+        elif k == "price_paid":
+            v = _paid(v)
         w[k] = v
 
 
@@ -922,21 +950,28 @@ def _snapshot_values(d: dict, *, force: bool = False) -> bool:
     changed = False
     for cellar in _cellars(d):
         rack_ids = {r.get("id") for r in cellar.get("racks", [])}
-        value, bottles = 0.0, 0
+        value, cost, paid, bottles = 0.0, 0.0, False, 0
         for w in d.get("wines", []):
             n = sum(1 for sl in w.get("slots", []) if sl.get("rack_id") in rack_ids)
             bottles += n
-            value += _safe_float(w.get("price")) * n
+            price = _safe_float(w.get("price"))
+            value += price * n
+            # Prix d'achat inconnu : compté à la valeur actuelle, sans effet sur la plus-value
+            bought = _paid(w.get("price_paid"))
+            paid = paid or bool(bought and n)
+            cost += (bought or price) * n
         value = round(value, 2)
+        # Tant qu'aucun prix d'achat n'est saisi, il n'y a pas de seconde courbe
+        point = {"value": value, "bottles": bottles, **({"cost": round(cost, 2)} if paid else {})}
         history = cellar.get("value_history") or []
         last = max(history, key=lambda h: str(h.get("date", "")), default=None)
         if not force:
             if last is None and not bottles:
                 continue                       # cave encore vide : rien à relever
-            if last and last.get("value") == value and last.get("bottles") == bottles:
+            if last and all(last.get(k) == point.get(k) for k in ("value", "bottles", "cost")):
                 continue
         history = [h for h in history if h.get("date") != today]
-        history.append({"date": today, "value": value, "bottles": bottles})
+        history.append({"date": today, **point})
         # Garder les 365 derniers points
         cellar["value_history"] = sorted(history, key=lambda h: str(h.get("date", "")))[-365:]
         changed = True
@@ -2819,6 +2854,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "producer":     call.data.get("producer", ""),
             "country":      call.data.get("country", ""),
             "price":        float(call.data.get("price", 0)),
+            "price_paid":   _paid(call.data.get("price_paid")),   # v8.0.2
             "drink_from":   call.data.get("drink_from", ""),
             "drink_until":  call.data.get("drink_until", ""),
             "notes":        call.data.get("notes", ""),
@@ -3091,6 +3127,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "country":       src.get("country", ""),
             "producer":      src.get("producer", ""),
             "price":         src.get("price", 0),
+            "price_paid":    _paid(src.get("price_paid")),
             "tasting_notes": src.get("tasting_notes", ""),
             "food_pairing":  src.get("food_pairing", ""),
             "vivino_rating": src.get("vivino_rating", 0),
@@ -3244,6 +3281,173 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 empty_ids.add(wid)
         if empty_ids:
             d["wines"] = [w for w in d.get("wines", []) if w.get("id") not in empty_ids]
+        await _persist(d)
+
+    # ── « À racheter » (v8.0.2) ───────────────────────────────────────────────
+
+    async def svc_rebuy_add(call: ServiceCall) -> None:
+        """Ajoute un vin à la liste « À racheter ». Déjà présent : la quantité s'ajoute."""
+        d = _get()
+        item = {k: call.data[k] for k in _REBUY_FIELDS if call.data.get(k) not in (None, "")}
+        item["name"] = str(item.get("name") or "").strip()[:200]
+        if not item["name"]:
+            raise HomeAssistantError("Le nom du vin est requis.")
+        if item.get("type") not in _WINE_TYPE_KEYS:
+            item["type"] = "red"
+        for k in ("price", "price_paid"):
+            if k in item:
+                item[k] = _paid(item[k])
+        qty = _qty(call.data.get("qty"), top=99)
+        rebuy = d.setdefault("rebuy", [])
+        key = (_normalize(item["name"]), str(item.get("vintage", "")), item["type"])
+        for r in rebuy:
+            if key == (_normalize(r.get("name", "")), str(r.get("vintage", "")), r.get("type")):
+                r["qty"] = min(99, _qty(r.get("qty")) + qty)
+                break
+        else:
+            rebuy.append({**item, "id": _uid(), "qty": qty,
+                          "added_date": datetime.now().strftime("%Y-%m-%d")})
+            d["rebuy"] = rebuy[-300:]
+        await _persist(d)
+
+    def _rebuy_item(d: dict, rid) -> dict:
+        item = next((r for r in d.get("rebuy", []) if r.get("id") == rid), None)
+        if item is None:
+            raise HomeAssistantError("Ce vin n'est plus dans la liste « À racheter ».")
+        return item
+
+    async def svc_rebuy_update(call: ServiceCall) -> None:
+        d = _get()
+        _rebuy_item(d, call.data.get("id"))["qty"] = _qty(call.data.get("qty"), top=99)
+        await _persist(d)
+
+    async def svc_rebuy_remove(call: ServiceCall) -> None:
+        d = _get()
+        d["rebuy"].remove(_rebuy_item(d, call.data.get("id")))
+        await _persist(d)
+
+    async def svc_fill_purchase_prices(call: ServiceCall) -> None:
+        """Recopie la valeur actuelle comme prix d'achat, là où il manque seulement."""
+        d = _get()
+        racks = {r["id"] for r in _cellar(d, call.data["cellar_id"])["racks"]} if call.data.get("cellar_id") else None
+        for w in d["wines"]:
+            here = racks is None or any(s.get("rack_id") in racks for s in w.get("slots", []))
+            if here and not _paid(w.get("price_paid")) and _paid(w.get("price")):
+                w["price_paid"] = _paid(w["price"])
+        await _persist(d)
+
+    # ── Import d'un fichier lu par la carte (v8.0.2) ──────────────────────────
+    # CellarTracker, Vivino, Excel, CSV, Vinotag : la carte lit le fichier et montre
+    # la liste ; le serveur ne reçoit que les vins choisis et les range d'un bloc.
+
+    async def svc_import_wines(call: ServiceCall) -> None:
+        d = _get()
+        rows = [r for r in (call.data.get("wines") or []) if isinstance(r, dict) and str(r.get("name") or "").strip()]
+        if not rows:
+            raise HomeAssistantError("Aucun vin à importer.")
+        need = sum(_qty(r.get("qty")) for r in rows)
+        if need > 5000:
+            raise HomeAssistantError(f"{need} bouteilles : importez au plus 5 000 bouteilles à la fois.")
+        cellar = _cellar(d, call.data.get("cellar_id"))
+        occ = {(s.get("rack_id"), s.get("slot")) for w in d["wines"] for s in w.get("slots", [])}
+
+        def _free(rk: dict) -> list[tuple[str, int]]:
+            return [(rk["id"], i) for i in range(rk.get("slots") or _rack_capacity(rk)) if (rk["id"], i) not in occ]
+
+        def _is_import(rk: dict) -> bool:
+            return str(rk.get("name", "")).startswith(IMPORT_RACK)
+
+        # Places existantes : toute la cave si demandé, puis les casiers « À ranger »
+        racks = cellar["racks"]
+        spots: list[tuple[str, int]] = []
+        if call.data.get("place") == "free":
+            for rk in racks:
+                if not _is_import(rk):
+                    spots += _free(rk)
+        for rk in racks:
+            if _is_import(rk):
+                spots += _free(rk)
+        # Puis de nouveaux casiers « À ranger », de dix étagères au plus
+        made: list[str] = []
+        while len(spots) < need:
+            n = sum(1 for rk in racks if _is_import(rk))
+            shelves = min(10, -(-(need - len(spots)) // 8))
+            rk = {"id": _uid(), "name": IMPORT_RACK if not n else f"{IMPORT_RACK} {n + 1}",
+                  "columns": 8, "shelves": shelves, "levels": 1, "depth": 1,
+                  "slots": 8 * shelves, "layout": "side_by_side", "orientation": "punt"}
+            racks.append(rk)
+            made.append(rk["id"])
+            spots += _free(rk)
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        by_id = {w.get("id"): w for w in d["wines"]}
+        new_ids: list[str] = []
+        added: list[tuple[str, str, int]] = []
+
+        def _s(r: dict, k: str, top: int = 200) -> str:
+            v = r.get(k)
+            return "" if v is None else str(v).strip()[:top]
+
+        def _year(r: dict, k: str) -> str:
+            v = _s(r, k, 10)
+            return v if re.fullmatch(r"(1[89]|20)\d\d", v) else ""
+
+        cursor = 0
+        for r in rows:
+            size = _s(r, "size", 10) or "75cl"
+            slots = []
+            for _ in range(_qty(r.get("qty"))):
+                rid, sl = spots[cursor]
+                cursor += 1
+                # Le format suit la bouteille : il survit à une fusion de fiches
+                slots.append(_mk_slot(rid, sl, _s(r, "comment"), size if size != "75cl" else None))
+            old = by_id.get(r.get("wine_id")) if r.get("wine_id") else None
+            if old is not None:
+                old.setdefault("slots", []).extend(slots)
+                added += [(old["id"], s["rack_id"], s["slot"]) for s in slots]
+                continue
+            paid = _paid(r.get("price_paid"))
+            store = _s(r, "provenance")
+            wine = {
+                "id": _uid(), "name": _s(r, "name"), "vintage": _year(r, "vintage"),
+                "type": r.get("type") if r.get("type") in _WINE_TYPE_KEYS else "red",
+                "shape": "", "appellation": _s(r, "appellation"),
+                "region": _canonical_region(d, _s(r, "region")), "grapes": _s(r, "grapes"),
+                "producer": _s(r, "producer"), "country": _s(r, "country"),
+                "price": _paid(r.get("price")) or paid, "price_paid": paid,
+                "drink_from": _year(r, "drink_from"), "drink_until": _year(r, "drink_until"),
+                "notes": _s(r, "notes", 2000), "tasting_notes": "", "food_pairing": "",
+                "vivino_rating": 0.0, "alcohol": _alcohol(r.get("alcohol")),
+                "image_url": "", "vivino_url": "", "event": "", "gifted_by": "",
+                "provenance_type": "other" if store else "", "provenance": store,
+                "size": size, "favorite": False,
+                "added_date": _s(r, "added_date", 10) if re.fullmatch(r"\d{4}-\d\d-\d\d", _s(r, "added_date", 10)) else today,
+                "slots": slots,
+            }
+            d["wines"].append(wine)
+            new_ids.append(wine["id"])
+        # De quoi revenir en arrière, jusqu'au prochain redémarrage
+        hass.data[DOMAIN][entry.entry_id]["last_import"] = {
+            "wines": new_ids, "slots": added, "racks": made, "cellar": cellar["id"]}
+        await _persist(d)
+        _LOGGER.info("Millésime — import %s : %d vins (%d bouteilles)",
+                     call.data.get("source") or "fichier", len(rows), need)
+
+    async def svc_import_undo(call: ServiceCall) -> None:
+        """Annule le dernier import, sans toucher à ce qui a été fait depuis."""
+        last = hass.data[DOMAIN][entry.entry_id].pop("last_import", None)
+        if not last:
+            raise HomeAssistantError("Cet import ne peut plus être annulé.")
+        d = _get()
+        gone, spots = set(last["wines"]), set(last["slots"])
+        d["wines"] = [w for w in d["wines"] if w.get("id") not in gone]
+        for w in d["wines"]:
+            if any(s[0] == w.get("id") for s in spots):
+                w["slots"] = [s for s in w["slots"] if (w["id"], s.get("rack_id"), s.get("slot")) not in spots]
+        used = {s.get("rack_id") for w in d["wines"] for s in w.get("slots", [])}
+        cellar = next((c for c in _cellars(d) if c.get("id") == last["cellar"]), None)
+        if cellar:
+            cellar["racks"] = [r for r in cellar["racks"] if r["id"] not in last["racks"] or r["id"] in used]
         await _persist(d)
 
     async def _import_vinotag_run(cellar_id: str | None = None) -> None:
@@ -3628,6 +3832,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, "release_bottles",   svc_release_bottles)
     hass.services.async_register(DOMAIN, "delete_exit",       svc_delete_exit)
     hass.services.async_register(DOMAIN, "import_vinotag",    svc_import_vinotag)
+    hass.services.async_register(DOMAIN, "import_wines",      svc_import_wines)
+    hass.services.async_register(DOMAIN, "import_undo",       svc_import_undo)
+    hass.services.async_register(DOMAIN, "rebuy_add",         svc_rebuy_add)
+    hass.services.async_register(DOMAIN, "rebuy_update",      svc_rebuy_update)
+    hass.services.async_register(DOMAIN, "rebuy_remove",      svc_rebuy_remove)
+    hass.services.async_register(DOMAIN, "fill_purchase_prices", svc_fill_purchase_prices)
     hass.services.async_register(DOMAIN, "refresh_wines",     svc_refresh_wines)
     hass.services.async_register(DOMAIN, "update_geo_library", svc_update_geo_library)
 

@@ -65,7 +65,9 @@ add_bottle:
     country:
       description: Pays
     price:
-      description: Prix en euros
+      description: Valeur actuelle en euros, par bouteille
+    price_paid:
+      description: Prix d'achat en euros, par bouteille
     quantity:
       description: Quantité
     drink_from:
@@ -112,7 +114,9 @@ update_bottle:
     country:
       description: Pays
     price:
-      description: Prix
+      description: Valeur actuelle
+    price_paid:
+      description: Prix d'achat
     quantity:
       description: Quantité
     drink_from:
@@ -423,6 +427,8 @@ add_wine:
     price:
       description: Prix en euros
       example: 18.5
+    price_paid:
+      description: Prix d'achat en euros, par bouteille
     tasting_notes:
       description: Notes de dégustation
     food_pairing:
@@ -467,6 +473,8 @@ update_wine:
       description: Appellation
     price:
       description: Prix en euros
+    price_paid:
+      description: Prix d'achat en euros, par bouteille
     provenance_type:
       description: "Provenance (v7.5.0) : store, caviste, domaine, foire, online, gift, heritage, other"
       example: "caviste"
@@ -574,3 +582,74 @@ delete_exit:
     exit_id:
       description: ID de l'entrée du journal des sorties
       required: true
+
+# ── Services ajoutés en v8.0.2 ───────────────────────────────────────────────
+
+rebuy_add:
+  name: Ajouter à « À racheter »
+  description: >-
+    Ajoute un vin à la liste « À racheter ». S'il y est déjà (même nom, même
+    millésime, même couleur), la quantité s'ajoute.
+  fields:
+    name:
+      description: Nom du vin
+      required: true
+      example: "Château Saint Ahon"
+    vintage:
+      description: Millésime
+    type:
+      description: "Couleur : red, white, rose, sparkling ou dessert"
+      example: "red"
+    qty:
+      description: Nombre de bouteilles à racheter (1 par défaut)
+    price_paid:
+      description: Dernier prix payé, en euros
+
+rebuy_update:
+  name: Changer la quantité à racheter
+  description: Change le nombre de bouteilles d'un vin de la liste « À racheter ».
+  fields:
+    id:
+      description: ID de la ligne de la liste
+      required: true
+    qty:
+      description: Nombre de bouteilles
+      required: true
+
+rebuy_remove:
+  name: Retirer de « À racheter »
+  description: Retire un vin de la liste « À racheter ».
+  fields:
+    id:
+      description: ID de la ligne de la liste
+      required: true
+
+fill_purchase_prices:
+  name: Compléter les prix d'achat
+  description: >-
+    Recopie la valeur actuelle comme prix d'achat pour les vins qui n'en ont
+    pas. Un prix d'achat déjà saisi n'est jamais modifié.
+  fields:
+    cellar_id:
+      description: ID de la cave (optionnel, toutes les caves par défaut)
+
+import_wines:
+  name: Importer des vins
+  description: >-
+    Range en une fois une liste de vins. Utilisé par la fenêtre d'import de la
+    carte, qui lit les fichiers CellarTracker, Vivino, Excel, CSV et Vinotag.
+  fields:
+    wines:
+      description: "Liste de vins : [{name, vintage, type, qty, price_paid, price, size…}]"
+      required: true
+    place:
+      description: "rack (défaut) : casier « À ranger » ; free : places libres d'abord"
+      example: "rack"
+    cellar_id:
+      description: ID de la cave cible (optionnel, première cave par défaut)
+
+import_undo:
+  name: Annuler le dernier import
+  description: >-
+    Retire les vins et le casier du dernier import, tant que Home Assistant n'a
+    pas redémarré. Le reste de la cave n'est pas touché.
